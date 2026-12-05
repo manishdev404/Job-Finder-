@@ -83,6 +83,10 @@ llm:
   daily_token_limit: 1000000
 ```
 
+The repo ships `companies.json`, about 5,500 companies with India careers
+pages. `companies_file: companies.json` in `config.yaml` loads it on the first
+run; `companies:` entries are added on top.
+
 Find a company's board and slug in its careers URL:
 
 | URL | board | slug |

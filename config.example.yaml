@@ -10,7 +10,11 @@ email:
 resume_path: resume.pdf                # your CV, gitignored
 
 # ---- companies you want watched ----
-# board: greenhouse | lever | ashby | workable | workday | oracle
+# companies.json (in the repo) lists ~5,500 companies with India careers
+# pages; it is loaded into jobradar.db on the first run. Delete this line to
+# watch only the companies below.
+companies_file: companies.json
+# Your own additions. board: greenhouse | lever | ashby | workable | workday | oracle
 # slug:  the company handle on that board
 companies:
   - { name: 'Anthropic', board: greenhouse, slug: 'anthropic', domain: anthropic.com }

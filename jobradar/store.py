@@ -3,6 +3,7 @@ later run can tell 'this is NEW' from 'this was here last week'."""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -694,11 +695,15 @@ class Store:
             f"SELECT * FROM companies {where} ORDER BY lower(name)")]
 
     def export_companies(self, path: str | Path) -> int:
-        """Write the whole table to a JSON file - the readable copy of the DB."""
+        """Write the whole table to a JSON file - the readable copy of the DB.
+        The file is shared in git, so a company that came from your application
+        tracker is labelled plain "list": where you applied stays in the DB."""
         rows = self.companies()
         for r in rows:
             r["enabled"] = bool(r["enabled"])
             r.pop("id", None)
+            if re.search(r"tracker|private/|applied", r.get("source") or "", re.I):
+                r["source"] = "list"
         Path(path).write_text(json.dumps(rows, indent=1, ensure_ascii=False) + "\n",
                               encoding="utf-8", newline="\n")
         return len(rows)
