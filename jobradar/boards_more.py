@@ -328,7 +328,8 @@ _ABROAD = re.compile(r"\b(israel|ramat gan|tel aviv|united states|usa|new york|s
 
 
 def _is_aggregator(url: str) -> bool:
-    return bool(_AGGREGATOR.search(urlparse(url).netloc.lower()))
+    from .portals import is_portal_url        # blocked_portals.json: the list you can edit
+    return bool(_AGGREGATOR.search(urlparse(url).netloc.lower())) or is_portal_url(url)
 
 
 class _Links(HTMLParser):

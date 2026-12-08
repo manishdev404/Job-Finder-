@@ -29,6 +29,7 @@ from .cursor import CursorError
 from .llm import RateLimited, make_scorer
 from .experience import job_years, too_senior
 from .localmatch import LocalScorer
+from .portals import is_portal_url
 from .resume import build_profile, extract_text
 from .relevance import apply_cap as apply_relevance_cap
 from .roles import classify
@@ -54,7 +55,8 @@ def load_config(path: Path) -> dict:
         jpath = Path(seed) if Path(seed).is_absolute() else path.parent / seed
         if jpath.exists():
             import_file(jpath, store)
-    listed = cfg.get("companies") or []
+    from .portals import is_portal_company
+    listed = [c for c in cfg.get("companies") or [] if not is_portal_company(c)]
     names = {c["name"].lower() for c in listed}
     for c in config_companies(store):          # enabled, readable boards only
         if c["name"].lower() not in names:
@@ -194,8 +196,16 @@ def is_blocked(company: str, blocked: list[str] | None) -> bool:
                for b in blocked or [])
 
 
+# Discovery feeds (sources.discover) are job sites by design and name the real
+# employer; only a company's own board or careers page must not hand over a
+# job portal's link as its job.
+_FEEDS = ("remotive", "arbeitnow")
+
+
 def passes_filters(job: dict, f: dict, check_experience: bool = True) -> bool:
     if is_blocked(job.get("company", ""), f.get("blocked_companies")):
+        return False
+    if job.get("source") not in _FEEDS and is_portal_url(job.get("url") or ""):
         return False
     title = job["title"].lower()
     # Configured roles replace the plain title_include list. A title naming no
@@ -882,8 +892,8 @@ def main(argv=None) -> None:
         from .companies import import_file
         got = import_file(Path(args.path), store)
         n = store.export_companies(ROOT / "companies.json")
-        print(f"{got['added']} added, {got['updated']} updated, {got['unchanged']} unchanged. "
-              f"companies.json rewritten ({n} companies).")
+        print(f"{got['added']} added, {got['updated']} updated, {got['unchanged']} unchanged, "
+              f"{got['blocked']} job portals skipped. companies.json rewritten ({n} companies).")
     elif args.cmd == "export-companies":
         print(f"companies.json written ({store.export_companies(ROOT / 'companies.json')} companies).")
     elif args.cmd == "companies":

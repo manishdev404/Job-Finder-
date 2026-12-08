@@ -25,6 +25,7 @@ from urllib.parse import urljoin, urlparse
 
 from . import sources
 from .companies import careers_url, check_company, detect_board
+from .portals import is_portal_url
 from .store import Store
 
 # Workable rate-limits a burst of misses (HTTP 429), so it is only used when a
@@ -283,12 +284,15 @@ def run(items: list[dict], store: Store, source: str, workers: int = 16,
                 counts["same board as another name"] += 1
                 continue
             taken[(got["board"], got["slug"].lower())] = it["name"]
-            store.upsert_company({
+            done = store.upsert_company({
                 "name": it["name"], "board": got["board"], "slug": got["slug"],
                 "careers_url": careers_url(got["board"], got["slug"]),
                 "domain": it["domain"], "source": source, "enabled": True,
                 "india_jobs": got["india"], "india_tech_jobs": got["tech"],
                 "checked_at": time.time(), "note": f"found via {got['how']}"})
+            if done == "blocked":                 # a job portal (blocked_portals.json)
+                counts["job portal, skipped"] = counts.get("job portal, skipped", 0) + 1
+                continue
             counts["updated" if existed else "added"] += 1
             progress(f"[{n}/{len(todo)}] {it['name']}: {got['board']}/{got['slug']} "
                      f"({got['india']} India, {got['tech']} tech, via {got['how']})")
@@ -383,6 +387,8 @@ def run_pages(store: Store, workers: int = 16, progress=print) -> dict:
         c, page = item
         try:
             page = page or find_careers_page(c["domain"])
+            if page and is_portal_url(page):
+                return None                       # a job portal is not this company's careers page
             return reader_for(c["name"], page) if page else None
         except Exception:  # noqa: BLE001 - one odd site must not stop the run
             return None

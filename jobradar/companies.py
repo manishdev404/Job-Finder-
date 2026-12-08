@@ -168,7 +168,7 @@ def import_file(path: Path, store: Store) -> dict:
     suffix = path.suffix.lower()
     rows = (read_json(path) if suffix == ".json" else
             read_pipe(path) if suffix == ".txt" else read_tracker(path))
-    counts = {"added": 0, "updated": 0, "unchanged": 0}
+    counts = {"added": 0, "updated": 0, "unchanged": 0, "blocked": 0}
     for r in rows:
         counts[store.upsert_company(r, commit=False)] += 1
     store.db.commit()
@@ -176,10 +176,12 @@ def import_file(path: Path, store: Store) -> dict:
 
 
 def config_companies(store: Store) -> list[dict]:
-    """Enabled, readable companies in the shape config.yaml's list uses."""
+    """Enabled, readable companies in the shape config.yaml's list uses.
+    A job portal (blocked_portals.json) is never scanned, even if a row is left."""
+    from .portals import is_portal_company
     return [{"name": c["name"], "board": c["board"], "slug": c["slug"],
              **({"domain": c["domain"]} if c["domain"] else {})}
-            for c in store.companies(enabled_only=True)]
+            for c in store.companies(enabled_only=True) if not is_portal_company(c)]
 
 
 # --------------------------------------------------------------------------

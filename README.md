@@ -83,9 +83,15 @@ llm:
   daily_token_limit: 1000000
 ```
 
-The repo ships `companies.json`, about 5,500 companies with India careers
+The repo ships `companies.json`, about 7,700 companies with India careers
 pages. `companies_file: companies.json` in `config.yaml` loads it on the first
 run; `companies:` entries are added on top.
+
+`blocked_portals.json` lists job portals (builtin.com, naukri.com, wellfound.com...):
+sites that show other companies' jobs. A company whose careers link is on one of
+them, or whose name is listed there, is never added or scanned, and a job that
+links to one is dropped. Add a site's domain to `domains` when one slips through;
+`allow` keeps an employer's own careers site (careers.linkedin.com) readable.
 
 Find a company's board and slug in its careers URL:
 

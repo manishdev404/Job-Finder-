@@ -656,13 +656,17 @@ class Store:
         """Insert, or update the row with the same name (case-insensitive).
         An update never downgrades: a readable board is not replaced by
         'other', and empty values do not blank out stored ones.
-        Returns 'added', 'updated' or 'unchanged'."""
+        A job portal (blocked_portals.json) is never stored as a company.
+        Returns 'added', 'updated', 'unchanged' or 'blocked'."""
+        from .portals import is_portal_company
         name = (c.get("name") or "").strip()
         if not name:
             return "unchanged"
         row = self.db.execute("SELECT * FROM companies WHERE lower(name) = ?",
                               (name.lower(),)).fetchone()
         vals = {k: c[k] for k in self._COMPANY_FIELDS if k in c and c[k] not in (None, "")}
+        if is_portal_company({"name": name, **vals}):
+            return "blocked"
         if "enabled" in vals:
             vals["enabled"] = 1 if vals["enabled"] not in (False, 0, "0", "false") else 0
         if row is None:
