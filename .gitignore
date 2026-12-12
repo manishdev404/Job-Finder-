@@ -8,6 +8,7 @@ resume.*
 
 # generated
 .venv/
+.venv-linux/
 __pycache__/
 *.pyc
 *.db
