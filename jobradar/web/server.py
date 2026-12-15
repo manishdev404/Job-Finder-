@@ -39,6 +39,34 @@ app = FastAPI(title="Job Radar", lifespan=lifespan)
 _state = {"scanning": False, "started": 0.0}
 _lock = threading.Lock()
 
+# The running scan, for a page that joins it late (a reload, another tab, the
+# timer's scan): the last event of each kind in the order they last came, and
+# the counts no single event holds. A page that joins gets these first, then
+# every event as it is sent (_followers), so it shows what the tab that pressed
+# Scan shows: the batch, the companies in it, what is being read and scored.
+_progress: dict = {}
+_followers: list[queue.Queue] = []
+_REPLAY = ("batch", "fetch", "fetched", "scoring", "looking", "scored", "lanes", "details",
+           "throttled", "error")
+
+
+def _sse(data: dict) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+def _track(kind: str, data: dict) -> None:
+    """Fold one scan event into _progress. Called with _lock held."""
+    p = _progress
+    if kind in _REPLAY:
+        p["last"].pop(kind, None)        # set again: dict order is the order they came
+        p["last"][kind] = {"type": kind, **data}
+    if kind == "batch":
+        p["read"] = 0
+    elif kind == "fetch" and data.get("company") != "discovery":
+        p["read"] += 1                   # companies read in this batch
+    elif kind == "fetched":
+        p["new_jobs"] += data.get("new", 0)
+
 
 def cfg():
     return load_config(ROOT / "config.yaml")
@@ -48,9 +76,10 @@ def store():
     return Store(ROOT / "jobradar.db")
 
 
-def push_soon(*groups: str) -> None:
-    """Copy changes to Supabase in the background, when it is set up (cloud.py)."""
-    cloud.sync_soon(ROOT, cfg, store, *(groups or ("jobs",)))
+def push_soon(*groups: str, meta: bool = True) -> None:
+    """Copy changes to Supabase in the background, when it is set up (cloud.py).
+    meta=False: the rows only, no page facts (a scan's milestones)."""
+    cloud.sync_soon(ROOT, cfg, store, *(groups or ("jobs",)), meta=meta)
 
 
 # --- application history ------------------------------------------------------
@@ -432,9 +461,15 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
     q: queue.Queue = queue.Queue()
 
     def emit(kind, **data):
-        q.put(f"data: {json.dumps({'type': kind, **data})}\n\n")
+        msg = _sse({"type": kind, **data})
+        with _lock:                      # a page joining now sees this once: in its snapshot or after
+            _track(kind, data)
+            for f in _followers:
+                f.put(msg)
+            q.put(msg)
 
     saved = threading.Event()        # a group was saved: there may be jobs to score
+    pushed = [0]                     # milestones already pushed to Supabase; -1 once the end was
     fetched_all = threading.Event()  # no more groups are coming
     halt = threading.Event()         # the scan failed: scoring stops too
     desc: dict[str, str] = {}        # descriptions read this scan, for the scorer
@@ -519,10 +554,12 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
             crawl = start_crawl(c, s, "web", fresh, entries)
             size = int(c.get("scan_batch", 50) or 50)
             prog["batches"] = max(1, -(-len(entries) // size))
+            push_every = int(c.get("cloud_push_every", 25) or 0)
             if c.get("llm", {}).get("provider", "none") != "none":
                 scoring = threading.Thread(target=score_loop, daemon=True, name="scan-score")
                 scoring.start()
             checked = 0
+            pushed[0] = 0
 
             def begin():
                 prog["batch"] += 1
@@ -560,8 +597,15 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
                 s.link_applications()
                 s.add_to_crawl(crawl, ok=len(healthy), failed=len(group) - len(healthy),
                                new_jobs=len(new), closed_jobs=len(closed))
-                push_soon()               # this group's jobs, to Supabase too
                 checked += len(group)
+                # Supabase gets the scan's jobs at its milestones (cloud_push_every,
+                # default 25%), not after every group - and the last one comes at
+                # the end, after scoring. This page reads jobradar.db: it shows
+                # every group the moment it is saved either way.
+                step = cloud.milestone(checked, len(entries), push_every)
+                if step > pushed[0] and checked < len(entries):
+                    pushed[0] = step
+                    push_soon(meta=False)     # jobs only: the page facts go once, at the end
                 emit("fetched", new=len(new), closed=len(closed), total=len(kept),
                      skipped=len(fresh), batch=k, batches=prog["batches"],
                      checked=checked, due=len(entries))
@@ -596,7 +640,8 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
             emit("lanes", fast=lanes.get("fast", 0), slow=lanes.get("slow", 0) + lanes.get("moved", 0),
                  moved=lanes.get("moved", 0))
             emit("details", line=report.line(), **report.summary())
-            push_soon()                   # the scores given since the last group
+            push_soon()                   # the end: the last groups and every score given
+            pushed[0] = -1
             print(f"scan: {report.line()}", flush=True)
             emit("done", scored=prog["scored"], elapsed=round(time.time() - started, 1))
         except Exception as e:  # noqa: BLE001 - always close the stream cleanly
@@ -609,17 +654,28 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
                 scoring.join()
             if crawl is not None:
                 s.finish_crawl(crawl)
+            if pushed[0] != -1:
+                push_soon()               # a scan that failed part-way: what it saved still goes
             with _lock:
                 _state["scanning"] = False
+                for f in _followers:
+                    f.put(None)
+                _followers.clear()
             q.put(None)
 
+    # Decided under the lock, answered outside it: emit takes the lock for every
+    # event, so it must never stay held while a page has yet to read an answer.
     with _lock:
-        if _state["scanning"]:
-            yield f"data: {json.dumps({'type': 'error', 'message': 'a scan is already running'})}\n\n"
-            return
-        _state["scanning"] = True
-        _state["started"] = started
-        _state["days"] = days            # the page's time range, locked until done
+        busy = _state["scanning"]
+        if not busy:
+            _state["scanning"] = True
+            _state["started"] = started
+            _state["days"] = days        # the page's time range, locked until done
+            _progress.clear()
+            _progress.update(started=started, days=days, read=0, new_jobs=0, last={})
+    if busy:
+        yield _sse({"type": "error", "message": "a scan is already running"})
+        return
 
     threading.Thread(target=work, daemon=True).start()
     while True:
@@ -627,6 +683,30 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
         if item is None:
             break
         yield item
+
+
+def _follow_events():
+    """The running scan for a page that joins it late: first a snapshot of
+    where it is, then every event /api/scan sends from then on. Ends with
+    "idle", also at once when no scan is running."""
+    mine: queue.Queue = queue.Queue()
+    with _lock:
+        running = _state["scanning"]
+        if running:
+            _followers.append(mine)
+            snap = {"type": "snapshot", "started": _progress["started"], "days": _progress["days"],
+                    "read": _progress["read"], "new_jobs": _progress["new_jobs"],
+                    "events": list(_progress["last"].values())}
+    try:
+        if running:
+            yield _sse(snap)
+            while (item := mine.get()) is not None:
+                yield item
+        yield _sse({"type": "idle"})
+    finally:
+        with _lock:
+            if mine in _followers:
+                _followers.remove(mine)
 
 
 @app.get("/api/search")
@@ -658,6 +738,17 @@ def search(q: str = "", limit: int = 4000):
 def scan(limit: int = 120, full: bool = False, days: int = 0, smart: bool = False):
     return StreamingResponse(
         _scan_events(limit, full, days, smart),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/scan/follow")
+def scan_follow():
+    """Join a scan that is already running: after a reload, from another tab,
+    or the timer's scan."""
+    return StreamingResponse(
+        _follow_events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
