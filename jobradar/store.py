@@ -167,8 +167,20 @@ class Store:
     def __init__(self, path: str | Path = "jobradar.db"):
         # The scan, the web app and the scheduled task share this file; wait for
         # another writer's commit instead of failing after sqlite's default 5 s.
+        self.path = str(path)          # the experience gate logs beside it (gatelog.py)
         self.db = sqlite3.connect(str(path), timeout=30)
         self.db.row_factory = sqlite3.Row
+        # WAL: readers never wait for a writer and a writer never waits for
+        # readers, so the scan, the web page, the Supabase sync and the board
+        # finder can share the file without "database is locked". The setting
+        # stays with the file; asking again is free. (A copy of jobradar.db
+        # alone can miss the last writes in jobradar.db-wal: back up with
+        # sqlite's backup API, as the crawl agent does, or copy both files.)
+        if str(path) != ":memory:":
+            try:
+                self.db.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass                   # busy right now: the next connection sets it
         self.db.executescript(SCHEMA)
         self._migrate()
         self.db.commit()

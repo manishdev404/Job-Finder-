@@ -12,9 +12,12 @@ resume.*
 __pycache__/
 *.pyc
 *.db
+*.db-shm
+*.db-wal
 *.log
 digest_preview.html
 alert_preview.html
+agent-pilot/
 .auto_email.json
 
 .DS_Store
