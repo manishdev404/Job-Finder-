@@ -8,9 +8,10 @@ if ($state -and $state.scanning) {
   $answer = Read-Host "A scan is running. Stop it and restart? (y/n)"
   if ($answer -notmatch '^[yY]') { exit 1 }
 }
-# Only the web app: uvicorn serving jobradar.web.server, and run-web.sh around it.
+# Only the web app: uvicorn serving jobradar.web.server, the Next.js server in
+# web/, and run-web.sh around them.
 $procs = Get-CimInstance Win32_Process |
-  Where-Object { $_.CommandLine -match 'jobradar\.web\.server|run-web\.sh' }
+  Where-Object { $_.CommandLine -match 'jobradar\.web\.server|run-web\.sh|jobradar[\\/]web[\\/]node_modules[\\/]next' }
 foreach ($p in $procs) { taskkill /PID $p.ProcessId /T /F 2>$null | Out-Null }
 if ($procs) {
   Write-Host "Stopped the running Job Radar."

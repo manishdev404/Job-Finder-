@@ -64,7 +64,7 @@ Then three things:
 ```bash
 ./run.sh test          # sends a test email
 ./run.sh scan          # fetch, diff, score
-./run-web.sh           # http://localhost:8765
+./run-web.sh           # http://localhost:3000 (needs Node.js 20.9+)
 ```
 
 ## Configuration

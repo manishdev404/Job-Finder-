@@ -872,10 +872,40 @@ def main(argv=None) -> None:
     a = sub.add_parser("alert"); a.add_argument("--dry-run", action="store_true")
     rc = sub.add_parser("recap"); rc.add_argument("--dry-run", action="store_true")
     sub.add_parser("test")
+    sy = sub.add_parser("sync", help="copy companies, jobs and application history to Supabase")
+    sy.add_argument("what", nargs="?", default="all", choices=("all", "companies", "jobs"))
+    sy.add_argument("--full", action="store_true",
+                    help="send every row again (after the Supabase tables were emptied)")
     args = p.parse_args(argv)
 
     cfg = load_config(Path(args.config))
     store = Store(ROOT / "jobradar.db")
+    try:
+        _dispatch(p, args, cfg, store)
+    finally:
+        if args.cmd in CHANGES_DATA:
+            _push_to_cloud(cfg, store)
+
+
+# Commands that change companies, jobs or applications: after them the changes
+# go to Supabase too, when it is set up (cloud.py).
+CHANGES_DATA = {"scan", "run", "alert", "recheck", "recap", "import-applied",
+                "import-companies", "check-companies", "find-boards"}
+
+
+def _push_to_cloud(cfg: dict, store: Store) -> None:
+    from . import cloud
+    if not cloud.enabled():
+        return
+    try:
+        got = cloud.sync(ROOT, cfg, store)
+        n = sum(v["pushed"] + v["deleted"] for v in got.values() if isinstance(v, dict))
+        print(f"Supabase: {n} rows synced.")
+    except Exception as e:  # noqa: BLE001 - local data is saved; the next sync retries
+        print(f"Supabase sync failed (retried next time): {e}")
+
+
+def _dispatch(p, args, cfg: dict, store: Store) -> None:
 
     if args.cmd == "scan":
         size = args.batch or int(cfg.get("scan_batch", 0) or 0)
@@ -951,6 +981,15 @@ def main(argv=None) -> None:
         cmd_recap(store, args.dry_run)
     elif args.cmd == "alert":
         cmd_alert(cfg, store, args.dry_run)
+    elif args.cmd == "sync":
+        from . import cloud
+        groups = tuple(cloud.GROUPS) if args.what == "all" else (args.what,)
+        try:
+            got = cloud.sync(ROOT, cfg, store, groups, full=args.full)
+        except cloud.CloudError as e:
+            sys.exit(str(e))
+        for table, v in got.items():
+            print(f"{table}: {v}")
     elif args.cmd == "test":
         digest_mod.send(cfg["email"], "Job Radar — test",
                         "<p>SMTP works. Your weekly digest will arrive here.</p>",

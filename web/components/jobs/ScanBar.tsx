@@ -1,0 +1,140 @@
+"use client";
+import { useEffect, useState } from "react";
+import * as api from "@/lib/api";
+import { chooseDays, loadState, startScan } from "@/lib/jobsActions";
+import { clock } from "@/lib/format";
+import type { SyncStatus } from "@/lib/types";
+import { POSTED_RANGES } from "@/lib/labels";
+import { isLocked, useJobs } from "@/lib/store";
+
+// One time range for both: the jobs shown, and what a Scan scores. Locked
+// while a scan runs, also after a reload, until it is done.
+export function ScanRow({ onDone }: { onDone: () => void }) {
+  const scan = useJobs((s) => s.scan);
+  const server = useJobs((s) => s.server);
+  const days = useJobs((s) => s.filters.days);
+  const mode = useJobs((s) => s.mode);
+  const locked = isLocked({ scan, server });
+  const range = POSTED_RANGES.find(([d]) => d === days)?.[1] || "";
+  const started = scan.watching ? scan.startedAt / 1000 : server.started;
+
+  if (mode.cloud) {
+    return (
+      <div className="scanrow">
+        <label htmlFor="posted" className="sr-label">Jobs posted in</label>
+        <select id="posted" className="sel" value={days} onChange={(e) => chooseDays(Number(e.target.value))}>
+          {POSTED_RANGES.map(([d, label]) => <option key={d} value={d}>{label}</option>)}
+        </select>
+        <span className="sr-status">
+          Online copy, read-only{mode.syncedAt ? ` · last synced from the laptop ${clock(mode.syncedAt)}` : ""}
+          {" "}· scanning and status changes happen in Job Radar on the laptop
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="scanrow">
+      <label htmlFor="posted" className="sr-label">Jobs posted in</label>
+      <select id="posted" className="sel" value={days} disabled={locked}
+              onChange={(e) => chooseDays(Number(e.target.value))}
+              title="When the job site says the job was posted. Jobs with no known date show only with 'any time'. Checked before every other filter, and a Scan scores only these.">
+        {POSTED_RANGES.map(([d, label]) => <option key={d} value={d}>{label}</option>)}
+      </select>
+      <button className="scanbtn" disabled={locked} onClick={() => startScan(onDone)}>
+        {scan.watching && scan.batch ? `Scanning ${scan.batch.index}/${scan.batch.count}…`
+          : locked ? "Scanning…" : "Scan"}
+      </button>
+      <span className="sr-status" aria-live="polite">
+        {locked && <>Scanning jobs posted in <b>{range}</b>
+          {started ? ` · started ${clock(started)}` : ""} · the range unlocks when the scan is done</>}
+      </span>
+      {mode.sync && <SyncButtons scanning={locked} />}
+    </div>
+  );
+}
+
+// Copy to Supabase (the online copy). Scans push jobs by themselves; these
+// push whatever is still waiting: new companies, or changes a failed push left.
+function SyncButtons({ scanning }: { scanning: boolean }) {
+  const [st, setSt] = useState<SyncStatus | null>(null);
+  const [busy, setBusy] = useState<"" | "companies" | "jobs">("");
+  const [note, setNote] = useState("");
+
+  const refresh = () => api.getSyncStatus().then(setSt).catch(() => {});
+  useEffect(() => { refresh(); }, [scanning]);     // again when a scan ends
+
+  const run = async (what: "companies" | "jobs") => {
+    setBusy(what);
+    setNote("");
+    try {
+      const { synced } = await api.runSync(what);
+      const n = Object.values(synced).reduce<number>((a, v) =>
+        a + (typeof v === "number" ? v : v.pushed + v.deleted), 0);
+      setNote(n ? `${n} rows sent to Supabase` : "Supabase was already up to date");
+      if (what === "jobs") loadState();
+    } catch (e) {
+      setNote(`sync failed: ${(e as Error).message}`);
+    } finally {
+      setBusy("");
+      refresh();
+    }
+  };
+
+  const waiting = (n?: number) => (n ? ` (${n})` : "");
+  return (
+    <span className="syncbtns">
+      <button className="navbtn" disabled={!!busy || st?.running} onClick={() => run("companies")}
+              title="Send new and changed companies to Supabase">
+        {busy === "companies" ? "Syncing…" : `Sync companies${waiting(st?.pending?.companies)}`}
+      </button>
+      <button className="navbtn" disabled={!!busy || st?.running} onClick={() => run("jobs")}
+              title="Send new and changed jobs and your application history to Supabase. Scans do this by themselves.">
+        {busy === "jobs" ? "Syncing…" : `Sync jobs${waiting(st?.pending?.jobs)}`}
+      </button>
+      <span className={note.startsWith("sync failed") || (!note && st?.error) ? "sr-status bad" : "sr-status"}>
+        {note || (st?.error ? `last sync failed: ${st.error}` : "")}
+      </span>
+    </span>
+  );
+}
+
+// Progress of the scan: one click walks every company, a batch at a time.
+// Jobs from earlier batches (and earlier scans) stay on the grid.
+export function BatchBar() {
+  const sc = useJobs((s) => s.scan);
+  const server = useJobs((s) => s.server);
+  const jobCount = useJobs((s) => s.jobs.length);
+  const elsewhere = server.scanning && !sc.watching;      // another tab, the scheduler, a reload
+  if (!(sc.watching || elsewhere || sc.done || sc.batch)) return null;
+
+  const label = sc.watching && sc.batch ? `Batch ${sc.batch.index} of ${sc.batch.count}`
+    : elsewhere ? "Scan running" : sc.watching ? "Starting scan" : sc.done ? "Scan complete" : "";
+  const where = sc.details ? `· ${sc.details.line}`
+    : sc.watching && sc.batch ? `· companies ${sc.batch.first}–${sc.batch.last}` +
+      (sc.batch.total ? ` of ${sc.batch.total}` : "")
+    : elsewhere ? "· new jobs appear here batch by batch" : "";
+  let kept = "";
+  if (elsewhere) {
+    kept = `${jobCount} jobs so far`;
+  } else if (sc.watching || sc.done) {
+    kept = `${sc.newJobs} new jobs added this scan` +
+      (sc.due !== null ? ` · ${sc.checked} of ${sc.due} companies checked` : "");
+    // slow careers sites read in their own queue, so the fast ones never wait
+    if (sc.lanes && sc.lanes.slow) {
+      kept += ` · slow queue: ${sc.lanes.slow} sites` +
+        (sc.lanes.moved ? ` (${sc.lanes.moved} timed out in the fast queue)` : "");
+    }
+  }
+
+  return (
+    <div className="batchbar">
+      <div className="bb-text">
+        <b>{label}</b>{" "}
+        <span title={sc.details ? sc.details.errors.map(([why, n]) => `${why} ×${n}`).join("\n") : ""}>{where}</span>
+        <span className="bb-kept">{kept}</span>
+      </div>
+      <div className="bb-track"><i style={{ width: `${sc.fill}%` }} /></div>
+    </div>
+  );
+}

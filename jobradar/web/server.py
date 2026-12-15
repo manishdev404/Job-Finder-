@@ -1,25 +1,22 @@
-"""Web UI for jobradar.
+"""The JSON API behind the Job Radar web app.
 
-Serves a single page that shows every tracked job as a tile, tinted by how well
-it matches the resume, and streams a live scan over Server-Sent Events so tiles
-light up as they are scored.
+The pages themselves are the Next.js app in web/, which forwards every /api/*
+request here. This server owns the data, the crawler and the scoring, and
+streams a live scan over Server-Sent Events so tiles light up as they are scored.
 """
 from __future__ import annotations
 
 import json
-import mimetypes
 import queue
 import threading
 import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import sheet, sources
+from .. import cloud, sheet, sources
 from ..cursor import CursorError
 from ..llm import RateLimited
 from ..main import (ROOT, boards_due, cmd_digest, details_report, fetch_boards, get_profile,
@@ -28,12 +25,6 @@ from ..resume import build_details, extract_text, parse_details
 from ..relevance import apply_cap as apply_relevance_cap
 from ..seniority import apply_cap
 from ..store import STATUSES, Store
-
-STATIC = Path(__file__).parent / "static"
-# The page loads as ES modules (app.js, store.js), which browsers run only when
-# served as JavaScript; some Windows registries map .js to text/plain.
-mimetypes.add_type("text/javascript", ".js")
-
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -44,7 +35,6 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Job Radar", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 _state = {"scanning": False, "started": 0.0}
 _lock = threading.Lock()
@@ -58,9 +48,9 @@ def store():
     return Store(ROOT / "jobradar.db")
 
 
-@app.get("/")
-def index():
-    return FileResponse(str(STATIC / "index.html"))
+def push_soon(*groups: str) -> None:
+    """Copy changes to Supabase in the background, when it is set up (cloud.py)."""
+    cloud.sync_soon(ROOT, cfg, store, *(groups or ("jobs",)))
 
 
 # --- application history ------------------------------------------------------
@@ -77,11 +67,6 @@ class ApplicationIn(BaseModel):
     status: str = "applied"
     notes: str = ""
     location: str = ""
-
-
-@app.get("/history")
-def history_page():
-    return FileResponse(str(STATIC / "history.html"))
 
 
 @app.get("/api/statuses")
@@ -111,6 +96,7 @@ def job_status(job_id: str, body: StatusIn):
         raise HTTPException(404, "no such job")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    push_soon()
     return {"id": app_id, "status": body.status,
             "sheet": _to_sheet(s, app_id, before["status"] if before else None)}
 
@@ -136,6 +122,7 @@ def add_application(body: ApplicationIn):
                                    notes=body.notes, location=body.location)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    push_soon()
     return {"id": app_id, "sheet": _to_sheet(s, app_id, None)}
 
 
@@ -149,6 +136,7 @@ def update_application(app_id: int, body: StatusIn):
         raise HTTPException(404, "no such application")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    push_soon()
     return {"id": app_id, "status": body.status,
             "sheet": _to_sheet(s, app_id, before["status"] if before else None)}
 
@@ -156,7 +144,38 @@ def update_application(app_id: int, body: StatusIn):
 @app.delete("/api/applications/{app_id}")
 def delete_application(app_id: int):
     store().delete_application(app_id)
+    push_soon()
     return {"deleted": app_id}
+
+
+# --- Supabase copy (cloud.py) -------------------------------------------------------
+
+@app.get("/api/sync")
+def sync_status():
+    """Whether Supabase is set up, the last sync, and how many rows wait."""
+    out = cloud.status()
+    if out["enabled"]:
+        s = store()
+        out["pending"] = {g: sum(len(r) + len(d) for r, d, _ in
+                                 (cloud.pending(s, t) for t in cloud.GROUPS[g]))
+                          for g in cloud.GROUPS}
+    return out
+
+
+@app.post("/api/sync/{group}")
+def sync_now(group: str, full: bool = False):
+    """The page's Sync buttons: push everything pending in `group`
+    (companies | jobs | all) now and say what went."""
+    groups = tuple(cloud.GROUPS) if group == "all" else (group,)
+    if any(g not in cloud.GROUPS for g in groups):
+        raise HTTPException(404, "nothing to sync by that name")
+    if not cloud.enabled():
+        raise HTTPException(400, "Supabase is not set up: add SUPABASE_URL and "
+                                 "SUPABASE_SECRET_KEY to .env, then restart")
+    try:
+        return {"synced": cloud.sync(ROOT, cfg(), store(), groups, full=full)}
+    except cloud.CloudError as e:
+        raise HTTPException(502, str(e))
 
 
 # --- AI apply engine ------------------------------------------------------------
@@ -190,11 +209,6 @@ def _apply_settings() -> dict:
         return Profile(ROOT).engine
     except FileNotFoundError:
         return {}
-
-
-@app.get("/apply")
-def apply_page():
-    return FileResponse(str(STATIC / "apply.html"))
 
 
 @app.post("/api/apply/queue")
@@ -377,6 +391,7 @@ def state():
         "scan_days": _state.get("days", 0),
         "scan_started": _state.get("started", 0),
         "scoring": c.get("llm", {}).get("provider", "none") not in ("none", None, ""),
+        "sync": cloud.enabled(),     # Supabase set up: the page shows Sync buttons
     }
 
 
@@ -545,6 +560,7 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
                 s.link_applications()
                 s.add_to_crawl(crawl, ok=len(healthy), failed=len(group) - len(healthy),
                                new_jobs=len(new), closed_jobs=len(closed))
+                push_soon()               # this group's jobs, to Supabase too
                 checked += len(group)
                 emit("fetched", new=len(new), closed=len(closed), total=len(kept),
                      skipped=len(fresh), batch=k, batches=prog["batches"],
@@ -580,6 +596,7 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
             emit("lanes", fast=lanes.get("fast", 0), slow=lanes.get("slow", 0) + lanes.get("moved", 0),
                  moved=lanes.get("moved", 0))
             emit("details", line=report.line(), **report.summary())
+            push_soon()                   # the scores given since the last group
             print(f"scan: {report.line()}", flush=True)
             emit("done", scored=prog["scored"], elapsed=round(time.time() - started, 1))
         except Exception as e:  # noqa: BLE001 - always close the stream cleanly
