@@ -163,6 +163,16 @@ def _facts(j: dict) -> tuple:
             _joined(j.get("skills")), _joined(j.get("skills_nice")))
 
 
+def same_job_key(r) -> tuple[str, str, str]:
+    """Company, title and location: what makes two postings the same job to
+    the reader. Big employers repost one role under new requisition numbers
+    again and again (Barclays' "Software Engineer - AI" in Pune came under 17
+    ids), and each new id would otherwise be emailed as a new job."""
+    def norm(s) -> str:
+        return " ".join((s or "").lower().split())
+    return norm(r["company"]), norm(r["title"]), norm(r["location"])
+
+
 class Store:
     def __init__(self, path: str | Path = "jobradar.db"):
         # The scan, the web app and the scheduled task share this file; wait for
@@ -338,6 +348,15 @@ class Store:
     def mark_notified(self, ids: list[str]) -> None:
         self.db.executemany("UPDATE jobs SET notified = 1 WHERE id = ?", [(i,) for i in ids])
         self.db.commit()
+
+    def emailed_keys(self) -> set[tuple[str, str, str]]:
+        """same_job_key of every job already emailed."""
+        return {same_job_key(r) for r in
+                self.db.execute("SELECT company, title, location FROM jobs WHERE notified = 1")}
+
+    def crawl_starts(self) -> list[float]:
+        """When each crawl started, oldest first."""
+        return [r[0] for r in self.db.execute("SELECT started_at FROM crawls ORDER BY started_at")]
 
     def log_run(self, new_count: int, closed_count: int, errors: list[str]) -> None:
         self.db.execute("INSERT OR REPLACE INTO runs VALUES (?,?,?,?)",

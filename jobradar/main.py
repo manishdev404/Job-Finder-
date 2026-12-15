@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 from collections import Counter
 import json
 import re
@@ -37,7 +38,7 @@ from .resume import build_profile, extract_text
 from .relevance import apply_cap as apply_relevance_cap
 from .roles import classify
 from .seniority import apply_cap, is_senior
-from .store import Store
+from .store import Store, same_job_key
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_CACHE = ROOT / ".resume_profile.json"
@@ -741,6 +742,26 @@ def cmd_scan(cfg: dict, store: Store, quiet: bool = False, full: bool = False,
     return {"new": len(new), "closed": len(closed), "errors": errors}
 
 
+def latest_unsent(pending: list, store: Store) -> tuple[list, list]:
+    """For the 2-hourly email of new openings. Order: what the newest crawl
+    found first, a job left from an earlier crawl (scored late, say) after it;
+    within one crawl, best match first. And never the same job twice: a posting
+    with the company, title and location of one already emailed is a repost
+    under a new id, and so is a second such posting in this email.
+    Returns (to email, reposts)."""
+    starts = store.crawl_starts()
+    # `pending` comes best match first; a stable sort by crawl keeps that within each.
+    pending = sorted(pending, key=lambda r: bisect.bisect_right(starts, r["first_seen"]),
+                     reverse=True)
+    emailed = store.emailed_keys()
+    fresh, reposts = [], []
+    for r in pending:
+        key = same_job_key(r)
+        (reposts if key in emailed else fresh).append(r)
+        emailed.add(key)
+    return fresh, reposts
+
+
 def cmd_digest(cfg: dict, store: Store, days: int, dry_run: bool,
                new_only: bool = False) -> str:
     """Email what is new; returns the one line it printed about it."""
@@ -748,6 +769,9 @@ def cmd_digest(cfg: dict, store: Store, days: int, dry_run: bool,
     min_score = llm_cfg.get("min_score", 0)
     scoring_on = llm_cfg.get("provider", "none") not in ("none", None, "")
     pending = store.unnotified(min_score, require_scored=scoring_on)
+    reposts = []
+    if new_only:
+        pending, reposts = latest_unsent(pending, store)
     # Frequent runs (every couple of hours) mail only new openings: repeating
     # the week's closures each time would send the same email all day.
     closed = [] if new_only else store.closed_since(days * 86400)
@@ -774,8 +798,13 @@ def cmd_digest(cfg: dict, store: Store, days: int, dry_run: bool,
         line = f"Preview written to {out}"
         print("\n" + line)
         return line
+    # A repost of a job already emailed is never shown: settle it now, so it is
+    # not weighed again by every later email.
+    store.mark_notified([r["id"] for r in reposts])
+    skipped = (f", {len(reposts)} repost{'s' if len(reposts) != 1 else ''} of emailed jobs "
+               f"left out" if reposts else "")
     if not pending and not closed:
-        line = "Nothing to report; no email sent."
+        line = f"Nothing to report; no email sent{skipped}."
         print(line)
         return line
 
@@ -784,7 +813,7 @@ def cmd_digest(cfg: dict, store: Store, days: int, dry_run: bool,
     digest_mod.send(cfg["email"], subject, html, text)
     store.mark_notified([r["id"] for r in pending])   # all of them, not just the shown ones
     line = (f"Sent to {cfg['email']['to']}: {len(new)} shown of {count} new, "
-            f"{len(closed)} closed.")
+            f"{len(closed)} closed{skipped}.")
     print(line)
     return line
 
