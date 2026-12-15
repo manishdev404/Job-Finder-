@@ -64,7 +64,7 @@ Then three things:
 ```bash
 ./run.sh test          # sends a test email
 ./run.sh scan          # fetch, diff, score
-./run-web.sh           # http://localhost:8765
+./run-web.sh           # http://localhost:3000 (needs Node.js 20.9+)
 ```
 
 ## Configuration
@@ -82,6 +82,16 @@ llm:
   model: mistralai/mistral-large-2512
   daily_token_limit: 1000000
 ```
+
+The repo ships `companies.json`, about 7,700 companies with India careers
+pages. `companies_file: companies.json` in `config.yaml` loads it on the first
+run; `companies:` entries are added on top.
+
+`blocked_portals.json` lists job portals (builtin.com, naukri.com, wellfound.com...):
+sites that show other companies' jobs. A company whose careers link is on one of
+them, or whose name is listed there, is never added or scanned, and a job that
+links to one is dropped. Add a site's domain to `domains` when one slips through;
+`allow` keeps an employer's own careers site (careers.linkedin.com) readable.
 
 Find a company's board and slug in its careers URL:
 
@@ -103,8 +113,22 @@ Find a company's board and slug in its careers URL:
 ./run-web.sh           # web UI
 ```
 
+While the web UI is open (`run-web.sh`, or `start.bat` on Windows) it also
+scans and emails new openings: once when it starts, then every 2 hours. Set
+`auto_email.every_hours` in `config.yaml` to change that, 0 to turn it off.
+A restart within those hours does not scan again.
+
 `install.sh` registers two launchd jobs: daily alerts at 09:30, weekly digest
 Mondays at 09:00.
+
+## Google Sheet tracker
+
+Setting a job to **Applied** (main page or History) can also add it to a Google
+Sheet tab, or update its row if the link is already there. It uses a small Apps
+Script in the sheet itself, so no Google Cloud key is needed: follow the steps
+at the top of [docs/sheet-sync.gs](docs/sheet-sync.gs), put
+`JOBRADAR_SHEET_URL` and `JOBRADAR_SHEET_TOKEN` in `.env`, restart the web app,
+and check it with `python -m jobradar.sheet`.
 
 ## Token budget
 

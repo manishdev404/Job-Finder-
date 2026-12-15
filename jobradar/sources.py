@@ -2,14 +2,22 @@
 from __future__ import annotations
 
 import hashlib
+import html as html_mod
 import re
 import time
 from typing import Any
 
 import requests
 
-UA = {"User-Agent": "jobradar/0.1 (personal job tracker)"}
-TIMEOUT = 25
+from . import net
+from .details.dates import parse_date, posted_from_text  # noqa: F401 - posted_from_text is shared
+from .details.facts import board_skills, employment_word, money, years_from_field
+from .details.sites.ashby import from_posting as _ashby_posting
+from .details.sites.lever import from_posting as _lever_posting
+from .details.sites.zoho import from_record as _zoho_record
+
+UA = net.UA
+TIMEOUT = net.TIMEOUT
 
 
 def _job_id(company: str, title: str, url: str) -> str:
@@ -31,24 +39,37 @@ def _norm(company, title, url, location="", posted_at=None, description="", sour
     }
 
 
+def _request(method: str, url: str, **kw) -> requests.Response:
+    """See net.request: pooled connections, one retry on a dropped
+    connection or a busy host."""
+    return net.request(method, url, **kw)
+
+
 def _get(url: str) -> Any:
-    r = requests.get(url, headers=UA, timeout=TIMEOUT)
-    r.raise_for_status()
-    return r.json()
+    return _request("GET", url, headers=UA).json()
 
 
 def _epoch(value) -> float | None:
-    """Boards return ms ints, ISO strings, or nothing. Normalize to epoch seconds."""
-    if value in (None, ""):
-        return None
-    if isinstance(value, (int, float)):
-        return value / 1000 if value > 1e11 else float(value)
-    try:
-        from datetime import datetime
-        s = str(value).replace("Z", "+00:00")
-        return datetime.fromisoformat(s).timestamp()
-    except Exception:
-        return None
+    """Boards return ms ints, ISO strings, RSS dates, "Nov 3, 2025" - or
+    nothing. Normalize to epoch seconds."""
+    return parse_date(value)
+
+
+def _facts(job: dict, **found) -> dict:
+    """Keep what a board's list states as data - work mode, employment type,
+    salary, experience, skills - on the job, so nothing has to guess it from
+    the description later."""
+    for key, value in found.items():
+        if value not in (None, "", []):
+            job[key] = value
+    return job
+
+
+def _with(job: dict, d) -> dict:
+    """A list item's facts, read by the same reader as the posting itself."""
+    return _facts(job, work_mode=d.work_mode, employment_type=d.employment_type, salary=d.salary,
+                  closes_at=d.closes_at, years_min=d.years_min, years_max=d.years_max,
+                  board_skills=d.skills)
 
 
 # --------------------------------------------------------------------------
@@ -56,13 +77,17 @@ def _epoch(value) -> float | None:
 # --------------------------------------------------------------------------
 
 def greenhouse(name: str, slug: str) -> list[dict]:
-    data = _get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
+    # The list is fetched WITHOUT content: with it, one big board is megabytes
+    # per scan. The description of a job that survives the filters is fetched
+    # once, from `api`, by the posting reader (details/sites/greenhouse.py).
+    data = _get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
     out = []
     for j in data.get("jobs", []):
         loc = (j.get("location") or {}).get("name", "")
-        out.append(_norm(name, j.get("title"), j.get("absolute_url"), loc,
-                         _epoch(j.get("updated_at") or j.get("first_published")),
-                         j.get("content", ""), "greenhouse"))
+        job = _norm(name, j.get("title"), j.get("absolute_url"), loc,
+                    _epoch(j.get("updated_at") or j.get("first_published")), "", "greenhouse")
+        job["api"] = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{j.get('id')}"
+        out.append(job)
     return out
 
 
@@ -70,19 +95,21 @@ def lever(name: str, slug: str) -> list[dict]:
     data = _get(f"https://api.lever.co/v0/postings/{slug}?mode=json")
     out = []
     for j in data:
-        cats = j.get("categories") or {}
-        out.append(_norm(name, j.get("text"), j.get("hostedUrl"),
-                         cats.get("location", ""), _epoch(j.get("createdAt")),
-                         j.get("descriptionPlain", ""), "lever"))
+        # Each item is the whole posting; its `lists` carry the requirements
+        # ("2+ years of..."), each under its own heading.
+        d = _lever_posting(j)
+        out.append(_with(_norm(name, j.get("text"), j.get("hostedUrl"), d.location, d.posted_at,
+                               d.text, "lever"), d))
     return out
 
 
 def ashby(name: str, slug: str) -> list[dict]:
-    data = _get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=false")
+    data = _get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true")
     out = []
     for j in data.get("jobs", []):
-        out.append(_norm(name, j.get("title"), j.get("jobUrl"), j.get("location", ""),
-                         _epoch(j.get("publishedAt")), j.get("descriptionPlain", ""), "ashby"))
+        d = _ashby_posting(j)
+        out.append(_with(_norm(name, j.get("title"), j.get("jobUrl"), j.get("location", ""),
+                               d.posted_at, d.text, "ashby"), d))
     return out
 
 
@@ -90,9 +117,11 @@ def workable(name: str, slug: str) -> list[dict]:
     data = _get(f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true")
     out = []
     for j in data.get("jobs", []):
-        out.append(_norm(name, j.get("title"), j.get("url" ) or j.get("application_url"),
-                         j.get("location", ""), _epoch(j.get("published_on")),
-                         j.get("description", ""), "workable"))
+        job = _norm(name, j.get("title"), j.get("url" ) or j.get("application_url"),
+                    j.get("location", ""), _epoch(j.get("published_on")),
+                    j.get("description", ""), "workable")
+        out.append(_facts(job, work_mode="remote" if j.get("telecommuting") else "",
+                          employment_type=employment_word(j.get("employment_type"))))
     return out
 
 
@@ -160,11 +189,8 @@ def discover(queries: list[str], max_per_query: int = 40) -> tuple[list[dict], l
 # --------------------------------------------------------------------------
 
 def _post(url: str, body: dict) -> Any:
-    r = requests.post(url, headers={**UA, "Content-Type": "application/json",
-                                    "Accept": "application/json"},
-                      json=body, timeout=TIMEOUT)
-    r.raise_for_status()
-    return r.json()
+    return _request("POST", url, headers={**UA, "Content-Type": "application/json",
+                                          "Accept": "application/json"}, json=body).json()
 
 
 def workday(name: str, slug: str) -> list[dict]:
@@ -184,7 +210,7 @@ def workday(name: str, slug: str) -> list[dict]:
             path = j.get("externalPath") or ""
             out.append(_norm(
                 name, j.get("title"), f"{base}/{site}{path}",
-                j.get("locationsText", ""), None,
+                j.get("locationsText", ""), posted_from_text(j.get("postedOn")),
                 j.get("bulletFields") and " ".join(j["bulletFields"]) or "", "workday"))
         if len(postings) < 20:
             break
@@ -229,3 +255,114 @@ def atlassian_board(name: str, slug: str) -> list[dict]:
 
 
 BOARDS.update({"workday": workday, "oracle": oracle_cloud, "atlassian": atlassian_board})
+
+
+# --------------------------------------------------------------------------
+# Indian HR suites. Common with Indian startups; none publishes a documented
+# jobs API, so these read what each careers page itself loads. Their pages
+# serve a stub to non-browser clients, hence the browser User-Agent.
+
+BROWSER = net.BROWSER
+_GUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
+def keka(name: str, slug: str) -> list[dict]:
+    """slug is the subdomain: 'fynd' for fynd.keka.com/careers."""
+    base = f"https://{slug}.keka.com/careers/"
+    page = _request("GET", base, headers=BROWSER).text
+    m = re.search(rf"/ats/documents/({_GUID})/", page) or re.search(_GUID, page)
+    if not m:
+        raise ValueError("no Keka portal id on the careers page")
+    org = m.group(1) if m.groups() else m.group(0)
+    data = _request("GET", f"{base}api/embedjobs/default/active/{org}",
+                    headers={**BROWSER, "Accept": "application/json"}).json()
+    out = []
+    for j in data or []:
+        locs = "; ".join(", ".join(x for x in (l.get("city") or l.get("name"), l.get("countryName"))
+                                   if x) for l in j.get("jobLocations") or [])
+        # Keka states the bar in its own field; put it where the experience
+        # gate reads, ahead of the description.
+        desc = f"Experience: {j.get('experience') or 'not stated'}\n{j.get('description') or ''}"
+        job = _norm(name, j.get("title"), f"{base}jobdetails/{j.get('id')}", locs,
+                    _epoch(j.get("publishedOn")), desc, "keka")
+        low, high = years_from_field(j.get("experience"))
+        pay = j.get("salaryRange") or {}
+        out.append(_facts(job, years_min=low, years_max=high,
+                          salary=money(pay.get("minimum"), pay.get("maximum"), pay.get("currency") or ""),
+                          board_skills=board_skills(j.get("skillNames") or [])))
+    return out
+
+
+def darwinbox(name: str, slug: str) -> list[dict]:
+    """slug is the host: 'acme.darwinbox.in' for acme.darwinbox.in/ms/candidate/careers."""
+    api = f"https://{slug}/ms/candidateapi/job"
+    out: list[dict] = []
+    for page in range(1, 11):                       # 10 pages is far past any real board
+        data = _request("GET", f"{api}?page={page}&limit=50",
+                        headers={**BROWSER, "Accept": "application/json"}).json()
+        msg = data.get("message") or {}
+        jobs = msg.get("jobs") or [] if isinstance(msg, dict) else []
+        for j in jobs:
+            locs = j.get("officelocation_show_arr") or ""
+            if not locs or locs.lower() == "multiple locations":
+                locs = "; ".join(x.strip() for x in j.get("tool_tip_locations") or [])
+            lo, hi = j.get("experience_from_num"), j.get("experience_to_num")
+            exp = f"Experience: {lo}-{hi} years" if lo not in (None, "") else ""
+            job = _norm(name, j.get("title"), f"https://{slug}/ms/candidate/careers/{j.get('id')}",
+                        locs, _epoch(j.get("job_posting_on")), exp, "darwinbox")
+            low, high = years_from_field(f"{lo}-{hi} years" if hi not in (None, "") else lo)
+            out.append(_facts(job, years_min=low, years_max=high))
+        total = msg.get("jobscount", 0) if isinstance(msg, dict) else 0
+        if not jobs or len(out) >= int(total or 0):
+            break
+    return out
+
+
+def zoho(name: str, slug: str) -> list[dict]:
+    """slug is the host: 'acme.zohorecruit.in' for acme.zohorecruit.in/jobs/Careers.
+    The careers page embeds the whole list as JSON in a hidden input."""
+    page = _request("GET", f"https://{slug}/jobs/Careers", headers=BROWSER).text
+    jobs = None
+    for tag in re.findall(r"<input[^>]*>", page):
+        if 'id="jobs"' in tag or "Posting_Title" in tag:
+            v = re.search(r'value="([^"]*)"', tag)
+            if v and "Posting_Title" in v.group(1):
+                import json as _json
+                jobs = _json.loads(html_mod.unescape(v.group(1)))
+                break
+    if jobs is None:
+        raise ValueError("no job list on the Zoho Recruit careers page")
+    out = []
+    for j in jobs:
+        if j.get("Publish") is False:
+            continue
+        title = j.get("Posting_Title") or j.get("Job_Opening_Name") or ""
+        loc = ", ".join(x for x in (j.get("City"), j.get("State"), j.get("Country")) if x)
+        if j.get("Remote_Job"):
+            loc = f"{loc} (Remote)" if loc else "Remote"
+        desc = f"Experience: {j.get('Work_Experience') or 'not stated'}\n{j.get('Job_Description') or ''}"
+        url = f"https://{slug}/jobs/Careers/{j.get('id')}/{re.sub(r'[^A-Za-z0-9]+', '-', title).strip('-')}"
+        out.append(_with(_norm(name, title, url, loc, _epoch(j.get("Date_Opened")), desc, "zoho"),
+                         _zoho_record(j)))
+    return out
+
+
+BOARDS.update({"keka": keka, "darwinbox": darwinbox, "zoho": zoho})
+
+
+# --------------------------------------------------------------------------
+# One posting's full text and facts live in details/: a reader per site with
+# its own posting data, the posting's page, and a headless browser for pages
+# drawn by script.
+
+def fetch_details(job: dict) -> str:
+    """Full description of one posting. Never raises: a failed lookup leaves
+    the job as it was. For callers that only want the text; the scan uses
+    details.read, which keeps every field."""
+    from . import details
+    return details.read(job).text
+
+
+# More platforms and the generic careers-page reader register themselves into
+# BOARDS on import; kept in their own module for size.
+from . import boards_more  # noqa: E402,F401

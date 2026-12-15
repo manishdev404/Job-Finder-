@@ -90,7 +90,7 @@ banner. A ranked digest every Monday. A searchable web UI any time.
 | `budget.py` | Daily token ceiling, recorded per batch |
 | `digest.py` | Weekly HTML email |
 | `alerts.py` | Same-day email + macOS notification |
-| `web/` | FastAPI server, SSE live scan, search, static UI |
+| `web/` | FastAPI JSON API, SSE live scan, search (the pages are the Next.js app in the top-level `web/`) |
 | `main.py` | CLI and the scan pipeline |
 
 ~2,250 lines of Python.
@@ -241,6 +241,12 @@ Two launchd agents, installed by `./install.sh`.
 The daily run deliberately does **not** do a full scan — it fetches only the
 companies in `alerts.companies`. Seconds of work against half an hour.
 
+The web UI needs no scheduler: while it is open it does what
+`run.sh run --new-only` does (scan the due boards, then email only openings
+new since the last email), once at start and then every
+`auto_email.every_hours` (default 2, 0 = off). `.auto_email.json` holds when
+the last round started, so a restart within those hours does not scan again.
+
 ### Alert delivery
 
 - **Email** to the configured address, subject naming the role
@@ -259,7 +265,7 @@ company baselines on its own schedule.
 ## The web UI
 
 ```bash
-./run-web.sh        # http://localhost:8765
+./run-web.sh        # http://localhost:3000 (API on :8765)
 ```
 
 - **Grid** — every open job as a tile, logo from its company domain, tinted
@@ -364,7 +370,7 @@ Gmail displays app passwords spaced; spaces are stripped automatically.
 ./run.sh recap             # re-apply the seniority cap — free, no tokens
 ./run.sh list --days 7     # the week's finds in the terminal
 ./run.sh test              # SMTP check
-./run-web.sh               # web UI on :8765
+./run-web.sh               # web UI on :3000, API on :8765
 ./bench-models.sh          # compare models on hand-labelled cases
 ./install.sh               # venv, deps, both schedules
 ```

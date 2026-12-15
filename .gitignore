@@ -8,11 +8,18 @@ resume.*
 
 # generated
 .venv/
+.venv-linux/
 __pycache__/
 *.pyc
 *.db
 *.log
 digest_preview.html
 alert_preview.html
+.auto_email.json
 
 .DS_Store
+.env
+resumes/
+private/
+
+config.yaml.bak

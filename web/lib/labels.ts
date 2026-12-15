@@ -1,0 +1,56 @@
+// Words the pages show for the server's codes.
+
+// Application statuses, in pipeline order (the filters and dropdowns follow it).
+export const STATUS_LABEL: Record<string, string> = {
+  not_applied: "Not applied", in_process: "In process",
+  referral_asked: "Asked for referral", referral_got: "Got referral",
+  applied: "Applied", contacted: "Contacted", assessment: "Assessment",
+  interview: "Interview", offer: "Offer", rejected: "Rejected",
+  expired: "Expired", withdrawn: "Withdrawn", over_exp: "Over exp",
+};
+
+// Statuses the old AI apply engine left on some jobs. They are no longer
+// offered, but a job that has one still shows it.
+export const LEGACY_STATUS_LABEL: Record<string, string> = {
+  queued: "In apply queue (old)", applying: "AI applying (old)", needs_you: "AI needs you (old)",
+  failed: "AI apply failed (old)", ai_applied: "AI applied (old)",
+};
+
+export const statusLabel = (st: string) => STATUS_LABEL[st] || LEGACY_STATUS_LABEL[st] || st;
+
+// Counted as "applied": anything past the decision to apply.
+// (ai_applied: an old AI apply - it was sent, so it counts too)
+export const APPLIED = new Set(["referral_got", "applied", "ai_applied", "contacted", "assessment",
+  "interview", "offer", "rejected", "expired", "withdrawn"]);
+
+export const WORK_LABEL: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
+export const TYPE_LABEL: Record<string, string> = {
+  "full-time": "Full-time", "part-time": "Part-time", contract: "Contract",
+  temporary: "Temporary", internship: "Internship",
+};
+
+// Dot colours on the tiles, grouped the way globals.css colours them.
+export const STATUS_DOTS: [string, string[]][] = [
+  ["var(--st-app)", ["contacted"]],
+  ["var(--st-proc)", ["in_process"]],
+  ["var(--st-ref-ask)", ["referral_asked"]],
+  ["var(--st-ref-got)", ["referral_got"]],
+  ["var(--st-good)", ["applied", "assessment", "interview", "offer"]],
+  ["var(--st-bad)", ["rejected", "expired", "withdrawn", "over_exp"]],
+];
+
+// Score breakdown key -> the plain-language claim its bar measures.
+export const CHECKS: [string, string][] = [
+  ["skills", "you know the stack"],
+  ["seniority", "level fits you"],
+  ["location", "you can work there"],
+  ["domain", "field you've worked in"],
+  ["recency", "experience is current"],
+  ["reach", "realistic to land"],
+];
+
+// "Jobs posted in" choices, in days (0 = any time).
+export const POSTED_RANGES: [number, string][] = [
+  [0, "any time"], [1, "the last 24 hours"], [3, "the last 3 days"], [7, "the last 7 days"],
+  [15, "the last 15 days"], [30, "the last 30 days"],
+];
