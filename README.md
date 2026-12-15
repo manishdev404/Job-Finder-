@@ -42,8 +42,8 @@ Both are arithmetic on data already stored, so `recap` re-applies them for free.
 Needs Python 3.11+ and a Mac (the schedules use launchd).
 
 ```bash
-git clone https://github.com/suvamneog/jobradar.git
-cd jobradar
+git clone https://github.com/manishdev404/Job-Finder-.git
+cd Job-Finder-
 ./install.sh
 ```
 
