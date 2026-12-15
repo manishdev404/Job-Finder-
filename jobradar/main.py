@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -27,7 +28,9 @@ from . import sources
 from .budget import Budget
 from .cursor import CursorError
 from .llm import RateLimited, make_scorer
-from .experience import job_years, too_senior
+from . import gatelog
+from .experience import check as check_experience, job_years, too_senior
+from .india import allows_india, where as india_where
 from .localmatch import LocalScorer
 from .portals import is_portal_url
 from .resume import build_profile, extract_text
@@ -132,7 +135,14 @@ def select_jobs(all_jobs: list[dict], cfg: dict, store: Store, days: int = 0,
     stored were vetted when first seen, so a repeat run only pays for
     postings that are actually new."""
     f = cfg.get("filters", {})
-    cheap = [j for j in all_jobs if passes_filters(j, f, check_experience=False)]
+    dropped: Counter = Counter()
+    cheap = []
+    for j in all_jobs:
+        why = filter_reason(j, f, check_experience=False)
+        if why:
+            dropped[why] += 1
+        else:
+            cheap.append(j)
     known = store.known_ids()
     # Posting date first: a NEW job posted before the range (the Scan's time
     # range, else expire_after_days) is never a fit, so it is dropped before
@@ -151,30 +161,70 @@ def select_jobs(all_jobs: list[dict], cfg: dict, store: Store, days: int = 0,
             j["description"] = saved[j["id"]]
     new = [j for j in cheap if j["id"] not in known]
     need = [j for j in new if details.needs_page(j)]
+    report = report if report is not None else details_report(cfg)
+    read_error: dict[str, str] = {}
     if need:
-        report = report if report is not None else details_report(cfg)
         with ThreadPoolExecutor(max_workers=int(cfg.get("fetch_concurrency", 10))) as pool:
             for job, found in zip(need, pool.map(lambda j: details.read(j, report), need)):
                 details.apply(job, found)
+                read_error[job["id"]] = found.error
     for j in new:
         details.complete(j)
     # The posting's own date can put it out of range; a posting whose
     # applications have closed is not a job.
     now = time.time()
     cheap = [j for j in cheap if in_range(j) and not (j.get("closes_at") and j["closes_at"] < now)]
+
+    # --- the experience gate: hard for new postings ------------------------
+    # A NEW posting enters only when its experience bar was actually checked
+    # and is within max_required_years. One that still could not be read gets
+    # a last try in the headless browser - one at a time, the browser renders
+    # serially - and if it is still unreadable it is held back, not let in on
+    # trust. Every decision on a new posting goes to logs/experience-gate.log
+    # (gatelog.py). Jobs already listed keep their old rule: over the bar is
+    # dropped, unreadable stays.
+    max_years = f.get("max_required_years")
+    if max_years is not None:
+        for j in [j for j in cheap if j["id"] not in known
+                  and check_experience(j, max_years).decision == "unverified"]:
+            found = details.read(j, None, render=True)
+            details.apply(j, found)
+            details.complete(j)
+            read_error[j["id"]] = found.error or read_error.get(j["id"], "")
+            report.count_gate({"re-read in browser": 1})
+    db_path = getattr(store, "path", None)
+    tally = {"new": 0, "entered": 0, "over-experience": 0, "unverified": 0}
     kept = []
     for j in cheap:
-        if too_senior(j, f.get("max_required_years")):
-            continue
         # A title that names no role got this far only as a skill-match
         # candidate; now that its posting is read, it stays if it asks for
         # enough of your skills.
         role = job_role(j, cfg) if f.get("roles") else {}
         if role is None:
+            dropped["skills"] += 1        # an engineering title whose posting names too few of your skills
             continue
-        j["experience"] = details.years_label(job_years(j))
+        if remote_blocked(j, f):          # remote, but its posting does not allow India
+            dropped["remote"] += 1
+            continue
+        is_new = j["id"] not in known
+        verdict = check_experience(j, max_years)
+        if verdict.decision == "over" or (is_new and verdict.decision == "unverified"):
+            if is_new:
+                gatelog.record(db_path, j, verdict, max_years, read_error.get(j["id"], ""))
+                tally["new"] += 1
+                tally["over-experience" if verdict.decision == "over" else "unverified"] += 1
+            continue
+        if is_new and max_years is not None:
+            gatelog.record(db_path, j, verdict, max_years)
+            tally["new"] += 1
+            tally["entered"] += 1
+        j["experience"] = details.years_label(verdict.years)
         j.update(role)
         kept.append(j)
+    report.count_dropped({DROP[k]: v for k, v in dropped.items()})
+    if max_years is not None and tally["new"]:
+        gatelog.summary(db_path, tally)
+        report.count_gate({k: v for k, v in tally.items() if k != "new"})
     return kept
 
 
@@ -202,42 +252,93 @@ def is_blocked(company: str, blocked: list[str] | None) -> bool:
 _FEEDS = ("remotive", "arbeitnow")
 
 
-def passes_filters(job: dict, f: dict, check_experience: bool = True) -> bool:
+def _loc_listed(job: dict, locs: list[str]) -> bool:
+    return any(re.search(rf"\b{re.escape(s)}\b", (job.get("location") or "").lower()) for s in locs)
+
+
+def remote_blocked(job: dict, f: dict) -> str:
+    """Why a remote job naming no country is not for you, or "" when it is:
+    its posting must allow India (india.allows_india)."""
+    locs = [s.lower() for s in f.get("locations") or []]
+    if not locs or "india" not in locs or _loc_listed(job, locs):
+        return ""
+    if india_where(job.get("location")) != "open":
+        return ""
+    ok, why = allows_india(job)
+    return "" if ok else why
+
+
+# The rules a job must pass, in order. Each has a name, and the first one a
+# job fails is the reason it was dropped - the scan prints how many each rule
+# dropped, so every rule's effect can be seen. The cheap ones run here on the
+# board's own list; skills, remote-allows-India and the experience gate run
+# in select_jobs once the posting itself has been read.
+#
+#   0. housekeeping  blocked company (filters.blocked_companies); a job portal's link
+#   1. location      anywhere in India (india.py), or a place in filters.locations;
+#                    a remote job naming no country passes to have its posting read
+#   2. role          the title names one of filters.roles - or is an engineering
+#                    title (skill_match.title_words) whose posting must then name
+#                    enough of your skills (rule 5)
+#   3. seniority     no senior / lead / manager words (filters.title_exclude, and
+#                    seniority.is_senior), no excluded words (intern...)
+#   4. experience    asks no more than filters.max_required_years
+#   5. skills        (after reading) an engineering title must name skill_match.min_skills
+#   6. remote        (after reading) a remote job must allow India
+DROP = {
+    "blocked": "blocked company",
+    "portal": "job portal link",
+    "location": "not in India",
+    "role": "not your role",
+    "senior": "senior/manager title",
+    "word": "excluded title word",
+    "experience": "asks too much experience",
+    "skills": "too few of your skills",
+    "remote": "remote, India not allowed",
+}
+
+
+def filter_reason(job: dict, f: dict, check_experience: bool = True) -> str:
+    """The key (in DROP) of the first rule the job fails, or "" when it passes."""
     if is_blocked(job.get("company", ""), f.get("blocked_companies")):
-        return False
+        return "blocked"
     if job.get("source") not in _FEEDS and is_portal_url(job.get("url") or ""):
-        return False
+        return "portal"
+    # 1. location. Whole words: "india" must not match "Indianapolis".
+    locs = [s.lower() for s in f.get("locations") or []]
+    if locs and not _loc_listed(job, locs) and not (
+            "india" in locs and india_where(job["location"]) in ("india", "open")):
+        return "location"
+    # 2. role. Configured roles replace the plain title_include list. A title
+    # naming no role may still be a skill-match candidate; its posting decides
+    # later (job_role), once the full description has been read.
     title = job["title"].lower()
-    # Configured roles replace the plain title_include list. A title naming no
-    # role may still be a skill-match candidate; its posting decides later
-    # (job_role), once the full description has been read.
     if (f.get("roles") and classify(job["title"], f["roles"]) is None
             and not skillmatch.is_candidate(job["title"], skillmatch.settings(f))):
-        return False
+        return "role"
     inc = [] if f.get("roles") else [s.lower() for s in f.get("title_include") or []]
-    exc = [s.lower() for s in f.get("title_exclude") or []]
-    locs = [s.lower() for s in f.get("locations") or []]
     if inc and not any(s in title for s in inc):
-        return False
-    if any(s in title for s in exc):
-        return False
-    words = [s.lower() for s in f.get("title_exclude_words") or []]
-    if any(re.search(rf"\b{re.escape(w)}\b", title) for w in words):
-        return False
-    # Whole words: "india" must not match "Indianapolis" or "Indiana".
-    if locs and not any(re.search(rf"\b{re.escape(s)}\b", job["location"].lower()) for s in locs):
-        return False
-    # A senior title (Staff, Principal, VP, Lead...) is an experience bar too;
-    # seniority.is_senior matches whole words, so "VP-" and "Staff Software
-    # Engineer" are caught where the substring list above misses them.
+        return "role"
+    # 3. seniority. A senior title (Staff, Principal, VP, Lead...) is an
+    # experience bar too; seniority.is_senior matches whole words, so "VP-" and
+    # "Staff Software Engineer" are caught where the substring list misses them.
     # "Member of Technical Staff" is an entry title at many companies, not Staff.
+    if any(s in title for s in (s.lower() for s in f.get("title_exclude") or [])):
+        return "senior"
     plain_title = re.sub(r"member of technical staff", "", job["title"], flags=re.I)
     if f.get("max_required_years") is not None and is_senior(plain_title):
-        return False
-    # Read from the full fetched description, before the store trims it.
+        return "senior"
+    words = [s.lower() for s in f.get("title_exclude_words") or []]
+    if any(re.search(rf"\b{re.escape(w)}\b", title) for w in words):
+        return "word"
+    # 4. experience, read from the full fetched description before the store trims it.
     if check_experience and too_senior(job, f.get("max_required_years")):
-        return False
-    return True
+        return "experience"
+    return ""
+
+
+def passes_filters(job: dict, f: dict, check_experience: bool = True) -> bool:
+    return not filter_reason(job, f, check_experience)
 
 
 # ---------------------------------------------------------------------------
@@ -356,6 +457,8 @@ def cmd_scan_batched(cfg: dict, store: Store, size: int, full: bool = False,
     if not quiet:
         print(f"\nall batches: {total['new']} new jobs, {total['closed']} closed, "
               f"{len(total['errors'])} errors\n{report.line()}", flush=True)
+        if report.dropped_line():
+            print(report.dropped_line(), flush=True)
     return total
 
 
@@ -418,6 +521,8 @@ def cmd_scan(cfg: dict, store: Store, quiet: bool = False, full: bool = False,
     kept = select_jobs(all_jobs, cfg, store, report=report)
     if own_report and not quiet:
         print(f"  {report.line()}", flush=True)
+        if report.dropped_line():
+            print(f"  {report.dropped_line()}", flush=True)
     # keep descriptions around for scoring, keyed by id
     desc = {j["id"]: j["description"] for j in kept}
 
