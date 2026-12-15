@@ -1,0 +1,6 @@
+cd "/home/manish/My Personal Project/jobradar" && ./start.sh
+cd "/home/manish/My Personal Project/jobradar" && ./start.sh
+
+What you want	Command
+Web page + crawler	./start.sh
+Crawler only, no page	./start.sh scan --full
