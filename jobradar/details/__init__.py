@@ -44,7 +44,10 @@ _GONE = re.compile(r"\b(?:404|410)\b")              # the posting is no more
 _DEAD = re.compile(r"\b(?:401|403|404|410)\b")       # ... or the page is closed to us
 
 
-def read(job: dict, report: "Report | None" = None) -> Details:
+def read(job: dict, report: "Report | None" = None, render: bool = False) -> Details:
+    """render=True: render the page in the browser whenever the plain reads
+    come back thin, whatever the board and past the scan's allowance - the
+    experience gate's last try before it holds a posting back unread."""
     url = job.get("url") or ""
     found = sites.find(job)
     d = _safe(lambda: found.read(job), found.name) if found else Details()
@@ -54,8 +57,9 @@ def read(job: dict, report: "Report | None" = None) -> Details:
         # An empty shell, not a dead link, on a board whose list lacks the
         # posting: worth one render while the scan has any left. A board whose
         # list carries the whole posting (Keka, Lever...) has nothing more to show.
-        if (not d.ok() and report is not None and (job.get("source") or "page") in SUMMARY_ONLY
-                and not _DEAD.search(static.error) and report.take_render()):
+        if not d.ok() and not _DEAD.search(static.error) and (render or (
+                report is not None and (job.get("source") or "page") in SUMMARY_ONLY
+                and report.take_render())):
             html = browser.render(url)
             if html:
                 shown = _safe(lambda: page.read(url, html=html), "browser")
@@ -98,6 +102,10 @@ class Report:
         self.boards: dict[str, Counter] = defaultdict(Counter)
         self.errors: Counter = Counter()
         self._renders = max(0, int(browser_max or 0))
+        # The experience gate's tally for the scan: entered, over-experience, unverified
+        self.gate: Counter = Counter()
+        # Jobs each filter rule dropped (main.DROP), for the scan's printout
+        self.dropped: Counter = Counter()
 
     def take_render(self) -> bool:
         with self._lock:
@@ -129,11 +137,33 @@ class Report:
     def line(self) -> str:
         s = self.summary()
         if not s["read"]:
-            return "postings read: none needed"
+            return "postings read: none needed" + self.gate_line()
         out = (f"postings read: {s['read']} · full text {s['full']} ({s['full'] * 100 // s['read']}%) · "
                f"dated {s['dated']}")
         if s["rendered"]:
             out += f" · {s['rendered']} through the browser"
         if s["thin_by_board"]:
             out += " · thin: " + ", ".join(f"{b} {n}" for b, n in s["thin_by_board"])
-        return out
+        return out + self.gate_line()
+
+    def count_dropped(self, counts: dict) -> None:
+        with self._lock:
+            self.dropped.update(counts)
+
+    def dropped_line(self) -> str:
+        """'dropped by rule: not in India 133 · not your role 36 ...', biggest first."""
+        with self._lock:
+            d = self.dropped.most_common()
+        return ("dropped by rule: " + " · ".join(f"{k} {v}" for k, v in d)) if d else ""
+
+    def count_gate(self, counts: dict) -> None:
+        with self._lock:
+            self.gate.update(counts)
+
+    def gate_line(self) -> str:
+        with self._lock:
+            g = dict(self.gate)
+        if not g:
+            return ""
+        return (" · experience gate: " + " · ".join(f"{k} {v}" for k, v in g.items())
+                + " (logs/experience-gate.log)")
