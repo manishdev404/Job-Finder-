@@ -1,21 +1,24 @@
 // The online copy holds your job search and application notes: when
-// JOBRADAR_PASSWORD is set (Vercel -> Settings -> Environment Variables), every
-// page and /api call asks for it first. The browser shows its own sign-in box;
-// any user name works. Unset (on the laptop), nothing is asked.
+// JOBRADAR_PIN is set (Vercel -> Settings -> Environment Variables), every
+// page and /api call needs the PIN first, entered on /unlock. Unset (on the
+// laptop), nothing is asked.
 import { NextResponse, type NextRequest } from "next/server";
+import { PIN_COOKIE, pinSet, pinToken } from "./lib/server/pin";
 
-export function proxy(req: NextRequest) {
-  const password = process.env.JOBRADAR_PASSWORD;
-  if (!password) return NextResponse.next();
-  const auth = req.headers.get("authorization") || "";
-  if (auth.startsWith("Basic ")) {
-    const given = atob(auth.slice(6)).split(":").slice(1).join(":");
-    if (given === password) return NextResponse.next();
+export async function proxy(req: NextRequest) {
+  const pin = pinSet();
+  if (!pin) return NextResponse.next();
+  const { pathname, search } = req.nextUrl;
+  if (pathname === "/unlock" || pathname === "/api/unlock") return NextResponse.next();
+  if (req.cookies.get(PIN_COOKIE)?.value === (await pinToken(pin))) return NextResponse.next();
+
+  if (pathname.startsWith("/api/")) {
+    return NextResponse.json({ detail: "Locked: enter the PIN" }, { status: 401 });
   }
-  return new NextResponse("Job Radar: password needed", {
-    status: 401,
-    headers: { "WWW-Authenticate": 'Basic realm="Job Radar", charset="UTF-8"' },
-  });
+  const url = req.nextUrl.clone();
+  url.pathname = "/unlock";
+  url.search = `?next=${encodeURIComponent(pathname + search)}`;
+  return NextResponse.redirect(url);
 }
 
 export const config = {

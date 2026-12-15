@@ -51,14 +51,14 @@ read-only: no Scan, no status changes.
    |-----------------------|------------------------------------------------|
    | `SUPABASE_URL`        | `https://<project>.supabase.co`                |
    | `SUPABASE_SECRET_KEY` | the `sb_secret_...` key (server-side only)     |
-   | `JOBRADAR_PASSWORD`   | a password the online page asks for            |
+   | `JOBRADAR_PIN`        | a PIN (e.g. 4 digits) the online page asks for |
 
    Vercel sets `VERCEL=1`, which switches the app to Supabase. Anywhere else,
    `JOBRADAR_DATA=supabase` does the same.
 
 `lib/server/` reads Supabase; the route files in `app/api/` answer from it.
 Locally `next.config.ts` forwards `/api/*` to the Python server ahead of them.
-`proxy.ts` asks for `JOBRADAR_PASSWORD` when it is set.
+`proxy.ts` sends every visitor to the PIN screen (`/unlock`) when `JOBRADAR_PIN` is set.
 
 ## Layout
 
