@@ -108,18 +108,24 @@ export function BatchBar() {
   const elsewhere = server.scanning && !sc.watching;      // another tab, the scheduler, a reload
   if (!(sc.watching || elsewhere || sc.done || sc.batch)) return null;
 
-  const label = sc.watching && sc.batch ? `Batch ${sc.batch.index} of ${sc.batch.count}`
+  // e.g. batch 22 of 40 is companies 1051–1100 of 2000, 23 of its 50 read so far
+  const b = sc.batch;
+  const size = b ? b.last - b.first + 1 : 0;
+  const read = Math.min(sc.read, size);
+  const label = sc.watching && b ? `Batch ${b.index} of ${b.count}`
     : elsewhere ? "Scan running" : sc.watching ? "Starting scan" : sc.done ? "Scan complete" : "";
   const where = sc.details ? `· ${sc.details.line}`
-    : sc.watching && sc.batch ? `· companies ${sc.batch.first}–${sc.batch.last}` +
-      (sc.batch.total ? ` of ${sc.batch.total}` : "")
+    : sc.watching && b ? `· companies ${b.first}–${b.last}` + (b.total ? ` of ${b.total}` : "") +
+      ` · ${read} of ${size} read in this batch`
     : elsewhere ? "· new jobs appear here batch by batch" : "";
+  // counted as each company is read, not only when a batch is saved
+  const checked = b ? b.first - 1 + read : sc.checked;
   let kept = "";
   if (elsewhere) {
     kept = `${jobCount} jobs so far`;
   } else if (sc.watching || sc.done) {
     kept = `${sc.newJobs} new jobs added this scan` +
-      (sc.due !== null ? ` · ${sc.checked} of ${sc.due} companies checked` : "");
+      (sc.due !== null ? ` · ${checked} of ${sc.due} companies checked` : "");
     // slow careers sites read in their own queue, so the fast ones never wait
     if (sc.lanes && sc.lanes.slow) {
       kept += ` · slow queue: ${sc.lanes.slow} sites` +

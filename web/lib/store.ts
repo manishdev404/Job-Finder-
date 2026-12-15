@@ -15,6 +15,7 @@ export type ScanState = {
   watching: boolean;   // this tab has the scan's event stream open
   startedAt: number;   // ms, in this tab
   batch: { index: number; count: number; first: number; last: number; total?: number } | null;
+  read: number;        // companies read so far in this batch
   fill: number;        // progress bar, 0-100
   newJobs: number;
   checked: number | null;
@@ -31,7 +32,7 @@ export type ScanState = {
 };
 
 const SCAN_IDLE: ScanState = {
-  watching: false, startedAt: 0, batch: null, fill: 0, newJobs: 0, checked: null, due: null,
+  watching: false, startedAt: 0, batch: null, read: 0, fill: 0, newJobs: 0, checked: null, due: null,
   lanes: null, details: null, note: "", alert: "", looking: null, highlight: null,
   scoredId: null, elapsed: null, done: false,
 };
@@ -89,6 +90,14 @@ function scoreStats(jobs: Job[]) {
   };
 }
 
+// Share of the scan's companies read: every earlier batch, and this batch's read ones.
+function fillOf(b: ScanState["batch"], read: number): number {
+  if (!b) return 0;
+  const size = Math.max(1, b.last - b.first + 1);
+  const done = Math.min(read, size);
+  return Math.round((b.total ? (b.first - 1 + done) / b.total : (b.index - 1 + done / size) / b.count) * 100);
+}
+
 // One scan event -> the state it changes.
 function onScanEvent(s: JobsState, d: ScanEvent): Partial<JobsState> {
   const scan: ScanState = { ...s.scan };
@@ -97,18 +106,22 @@ function onScanEvent(s: JobsState, d: ScanEvent): Partial<JobsState> {
     case "fetch":
       scan.looking = { company: d.company, title: d.error ? "fetch failed" : `${d.count} open`, score: "" };
       scan.highlight = { company: d.company };
+      if (d.company !== "discovery") {            // the search sites, not a company of the batch
+        scan.read += 1;
+        scan.fill = fillOf(scan.batch, scan.read);
+      }
       break;
     case "batch": {
       const first = d.first ?? (d.index - 1) * 50 + 1;
       const last = d.last ?? first + d.companies - 1;
       scan.batch = { index: d.index, count: d.count, first, last, total: d.total };
-      scan.fill = Math.round(((d.index - 1) / d.count) * 100);
+      scan.read = 0;
+      scan.fill = fillOf(scan.batch, 0);
       scan.looking = { company: `batch ${d.index} of ${d.count}`, title: `companies ${first}–${last}`, score: "" };
       break;
     }
     case "fetched":
       scan.note = `${where}${d.new} new · ${d.closed} closed · ${d.total} kept`;
-      if (d.batches) scan.fill = Math.round((d.batch / d.batches) * 100);
       scan.newJobs += d.new || 0;
       if (d.due !== undefined) { scan.checked = d.checked; scan.due = d.due; }
       break;
@@ -138,6 +151,16 @@ function onScanEvent(s: JobsState, d: ScanEvent): Partial<JobsState> {
     case "error":
       scan.alert = d.message;
       break;
+    case "snapshot": {
+      // Joined a running scan (a reload, another tab, the timer's): replay
+      // the last event of each kind in the order they came, then the counts
+      // no single event holds. The page then looks as the starting tab's does.
+      let at: JobsState = { ...s, scan: { ...SCAN_IDLE, watching: true, startedAt: d.started * 1000 } };
+      for (const e of d.events || []) at = { ...at, ...onScanEvent(at, e) };
+      const joined: ScanState = { ...at.scan, read: d.read, newJobs: d.new_jobs };
+      joined.fill = fillOf(joined.batch, joined.read);
+      return { scan: joined, jobs: at.jobs, stats: at.stats };
+    }
     case "done":
       Object.assign(scan, { watching: false, done: true, elapsed: d.elapsed, fill: 100, note: "",
                             looking: null, highlight: null, scoredId: null });

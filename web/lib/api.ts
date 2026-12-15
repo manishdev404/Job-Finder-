@@ -37,6 +37,10 @@ export function openScan(days: number): EventSource {
   return new EventSource(`/api/scan?limit=3000&smart=true&days=${days}`);
 }
 
+// A scan already running (after a reload, from another tab, the timer's scan):
+// a snapshot of where it is, then the same events openScan gets.
+export const followScan = () => new EventSource("/api/scan/follow");
+
 // --- Supabase copy (laptop only): what waits, and the Sync buttons ---
 export const getSyncStatus = () => request<SyncStatus>("/api/sync");
 export const runSync = (what: "companies" | "jobs") =>

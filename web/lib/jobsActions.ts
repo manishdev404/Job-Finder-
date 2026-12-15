@@ -12,11 +12,14 @@ export async function loadState(): Promise<void> {
   let d;
   try { d = await api.getState(); } catch { return; }
   act().loaded(d);
-  // A scan started elsewhere (another tab, the scheduler, before a reload):
-  // no live stream here, so refresh every 15s until it finishes. Each refresh
-  // adds that batch's jobs to the grid; nothing already shown is removed.
+  // A scan started elsewhere (another tab, the timer, before a reload): join
+  // its live stream, so this page shows its batch, the companies in it and
+  // what it reads and scores, as the tab that pressed Scan does.
   clearTimeout(pollTimer);
-  if (d.scanning && !act().scan.watching) pollTimer = setTimeout(loadState, 15000);
+  if (d.scanning && !act().scan.watching) {
+    act().scanStarted();             // the snapshot, first on the stream, says where it is
+    listen(api.followScan(), undefined, 15000);
+  }
 }
 
 export function stopPolling(): void {
@@ -62,9 +65,21 @@ export async function runSearch(raw: string): Promise<void> {
 // One click walks every company, a batch at a time; the stream reports progress.
 export function startScan(onDone: () => void): void {
   act().scanStarted();
-  const es = api.openScan(act().filters.days);
+  listen(api.openScan(act().filters.days), onDone);
+}
+
+// One handler for this tab's own scan and for one it joined. retry: how long
+// to wait before looking again after the stream drops, so a stream that cannot
+// be joined is not asked for in a tight loop.
+function listen(es: EventSource, onDone?: () => void, retry = 0): void {
   es.onmessage = (ev) => {
     const d = JSON.parse(ev.data);
+    if (d.type === "idle") {             // the scan joined has ended
+      es.close();
+      act().scanLost();
+      loadState();
+      return;
+    }
     act().scanEvent(d);
     if (d.type === "fetched") {
       loadState();                       // that batch's jobs onto the grid
@@ -77,7 +92,8 @@ export function startScan(onDone: () => void): void {
   es.onerror = () => {
     es.close();
     act().scanLost();
-    loadState();
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(loadState, retry);   // still running: joined again
   };
 }
 
