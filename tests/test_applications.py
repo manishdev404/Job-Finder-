@@ -120,6 +120,43 @@ for desc, want in [
     if want is not None and want >= 2:
         assert too_senior({"title": "Software Engineer", "description": desc}, 1), desc[:60]
 
+# Postings that reached the list as "not stated" (Dec 2026). Each is real text.
+for desc, want in [
+    # Empower (Workday): a stray "of" before "years"
+    ("What you will bring:\n• 5 to 7 of years of experience in software development, "
+     "with a focus on backend or data engineering.", 5),
+    # SPAN: "3 or more" lost its "or"
+    ("• 3 more years of experience writing software for a hardware device", 3),
+    # Cognet (Naukri): "preferred" is about the joining date, and the heading
+    # "Preferred Candidate Profile" holds the requirements
+    ("Job Title: Power Automate Developer (RPA) Experience: 3–5 Years Location: Chennai "
+     "Joining: Immediate Joiners Preferred Tech", 3),
+    ("7. Preferred Candidate Profile A developer with 3–5 years of relevant RPA experience", 3),
+]:
+    assert required_years("Software Engineer", desc) == want, \
+        (desc[:60], required_years("Software Engineer", desc), want)
+    assert too_senior({"title": "Software Engineer", "description": desc}, 1), desc[:60]
+
+# The posting's only figure sits in a section the gate skips first - Workday's
+# "Preferred Qualifications" (Gilead, Eurofins, Collinson) or a field line after
+# "Compensation:" (Grapevine). With nothing stated elsewhere it is the bar.
+for desc, want in [
+    ("Basic Qualifications\n\nBachelor's degree in engineering\n\nPreferred Qualifications\n"
+     "• 7+ years of relevant experience in software engineering", 7),
+    ("About the role\nWe build things.\nCompensation: 16-24 Lacs as per your experience\n"
+     "Work experience: 2+ years\nWhat you'll do?\nBuild the platform.", 2),
+]:
+    assert too_senior({"title": "Software Engineer", "description": desc}, 1), desc[:60]
+# ...but only an experience figure counts there, and a soft one is still soft
+assert not too_senior({"title": "Software Engineer",
+                       "description": "Requirements\n• Node.js\nBenefits\n• ESOPs vesting over 4 years"}, 1)
+assert not too_senior({"title": "Software Engineer",
+                       "description": "Requirements\n• Node.js\nNice to have\n• 3+ years of Kubernetes"}, 1)
+assert not too_senior({"title": "Software Engineer",
+                       "description": "Requirements\n• 0-1 years of experience\n"
+                                      "Preferred Qualifications\n• 3+ years of experience"}, 1), \
+    "a stated requirement wins over the preferred one"
+
 # --- tracker import status mapping --------------------------------------------
 for raw, want in [("A Refrral", "referral_got"), ("Asked for referral", "referral_asked"),
                   ("Referral asked", "referral_asked"), ("Over exp", "over_exp"),

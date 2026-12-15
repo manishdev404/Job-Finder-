@@ -16,22 +16,30 @@ has to meet all of them:
 With max_required_years: 1 (config.yaml) that keeps 0-2, 1-2 and 0-3 and drops
 2+, 2-4 and 3+ - i.e. only roles open to under two years of experience.
 
-A posting that states no figure at all is kept: many fresher and SDE-1 roles
-never mention years, and the scorer still reads the whole posting.
+A posting that was read and states no figure at all is kept: many fresher and
+SDE-1 roles never mention years. A NEW posting that could not be read - no
+figure because there was no text to find one in - is held back
+(main.select_jobs), after a last try in the headless browser. The scorer is
+no second line of defence: it is sent this module's label ("not stated",
+"1+ yrs"), not the posting. Every decision on a new posting is written to
+logs/experience-gate.log with the words it rests on (gatelog.py).
 """
 from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass
 
 _WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
           "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
 _NUM = r"(\d{1,2}|" + "|".join(_WORDS) + r")"
 _YEARS = re.compile(
-    rf"(?<![\d.])\b{_NUM}(?:\.\d)?\s*\)?\s*(?:\+|plus|or more)?\s*"   # ")" for "two (2) years"
+    # ")" for "two (2) years"; "3 more years" is "3 or more" with a word lost
+    rf"(?<![\d.])\b{_NUM}(?:\.\d)?\s*\)?\s*(?:\+|plus|or more|more)?\s*"
     # the range, also written out: "1 year to 3 years" is 1, not 1 and 3
     r"(?:(?:(?:years?|yrs?)\s*)?(?:-|–|—|to)\s*(?:\d{1,2}|" + "|".join(_WORDS) + r")(?:\.\d)?\s*\+?\s*)?"
-    r"-?\s*(?:years?|yrs?)\b",          # "3-year experience" as well as "3 years"
+    # "3-year experience" as well as "3 years"; "5 to 7 of years" is a typo boards ship
+    r"-?\s*(?:of\s+)?(?:years?|yrs?)\b",
     re.I,
 )
 # Company history, not a requirement: "for over 20 years", "9 years back".
@@ -78,12 +86,13 @@ def title_level_years(title: str) -> int | None:
     return None
 
 
-def required_years(title: str, description: str) -> int | None:
+def required_years(title: str, description: str, stray: bool = True) -> int | None:
     """Years of experience the posting asks for, or None when it never says.
     A level in the title and the text's requirement are both bars; the higher
-    wins ("Engineer II ... 1+ years of Go" is still level 2)."""
+    wins ("Engineer II ... 1+ years of Go" is still level 2). stray=False
+    counts only figures in a sentence about experience."""
     level = title_level_years(title)
-    text_years = _text_years(title, description)
+    text_years = _text_years(title, description, stray)
     bars = [y for y in (level, text_years) if y is not None]
     return max(bars) if bars else None
 
@@ -105,8 +114,11 @@ def _sentence(text: str, start: int, end: int) -> str:
 # preferred", "2+ years of Go is a plus". The clause ends at a comma, so in
 # "4-6 years of experience, ideally with React" the "ideally" is about React.
 _CLAUSE_END = re.compile(r"[,;()\n•]|\.(?:\s|$)")
-_OPTIONAL = re.compile(r"preferred|a plus|nice[- ]to[- ]have|bonus|desirable|"
-                       r"advantage|good[- ]to[- ]have", re.I)
+# "Immediate joiners preferred" is about the start date and "Preferred
+# Candidate Profile" is Naukri's heading for the requirements: neither softens
+# a figure.
+_OPTIONAL = re.compile(r"(?<!joiners )(?<!joiner )preferred(?! candidate)|a plus|nice[- ]to[- ]have|"
+                       r"bonus|desirable|advantage|good[- ]to[- ]have", re.I)
 # These qualify what follows them, so they only soften a figure that comes
 # after: "ideally 3+ years" is soft, "7-10 years preferably in Java" is not.
 _OPTIONAL_BEFORE = re.compile(r"ideally|preferably|optionally", re.I)
@@ -139,12 +151,17 @@ def _is_optional(text: str, start: int, end: int) -> bool:
                 or _OPTIONAL_BEFORE.search(before))
 
 
-def _text_years(title: str, description: str) -> int | None:
+def _text_years(title: str, description: str, stray_ok: bool = True) -> int | None:
     """The strictest requirement stated: the highest low-end across the
     posting's required figures. Figures in an experience sentence ("3+ years
     of experience") win over stray ones elsewhere; nice-to-haves never count."""
+    return _text_years_found(title, description, stray_ok)[0]
+
+
+def _text_years_found(title: str, description: str, stray_ok: bool = True) -> tuple[int | None, str]:
+    """_text_years, with the sentence the winning figure came from."""
     text = f"{title or ''}\n{_plain(description)}"
-    stated, stray = [], []
+    stated, stray = [], []          # (years, start, end)
     for m in _YEARS.finditer(text):
         raw = m.group(1).lower()
         n = _WORDS[raw] if raw in _WORDS else int(raw)
@@ -157,19 +174,22 @@ def _text_years(title: str, description: str) -> int | None:
         if _is_optional(text, m.start(), m.end()):
             continue
         sentence = _sentence(text, m.start(), m.end())
-        (stated if _EXP_WORD.search(sentence) else stray).append(n)
+        (stated if _EXP_WORD.search(sentence) else stray).append((n, m.start(), m.end()))
     for m in _YEARS_AFTER.finditer(text):
         raw = m.group(1).lower()
         n = _WORDS[raw] if raw in _WORDS else int(raw)
         if n <= _MAX_PLAUSIBLE and not _is_optional(text, m.start(), m.end()):
-            stated.append(n)
+            stated.append((n, m.start(), m.end()))
     for m in _EXP_FIELD.finditer(text):
         raw = m.group(1).lower()
         n = _WORDS[raw] if raw in _WORDS else int(raw)
         if n <= _MAX_PLAUSIBLE:
-            stated.append(n)
-    found = stated or stray
-    return max(found) if found else None
+            stated.append((n, m.start(), m.end()))
+    found = stated or (stray if stray_ok else [])
+    if not found:
+        return None, ""
+    n, start, end = max(found, key=lambda f: f[0])
+    return n, " ".join(_sentence(text, start, end).split())[:200]
 
 
 def experience_label(title: str, description: str) -> str:
@@ -180,27 +200,79 @@ def experience_label(title: str, description: str) -> str:
     return "fresher (0 yrs)" if need == 0 else f"{need}+ yrs"
 
 
-def job_years(job: dict) -> int | None:
-    """Years a posting asks for. The board's own experience field wins when it
-    has one (Keka, Zoho, Darwinbox, a JSON-LD experienceRequirements);
-    otherwise the description is read - minus its nice-to-have and benefits
-    sections, whose figures are no bar ("Nice to have: 3+ years of Kubernetes").
-    A level in the title counts either way."""
+# Below this much text the posting was not read - a list's one-line summary,
+# "Experience: not stated", an empty shell - so it says nothing about its bar.
+# The same threshold as details.Details.ok().
+READABLE_CHARS = 300
+
+
+@dataclass
+class Check:
+    """The gate's verdict on one posting, and what it rests on."""
+    decision: str       # pass | over | unverified
+    years: int | None   # years asked, None when the posting states none
+    via: str = ""       # board field | requirements | whole posting | title level | none stated
+    evidence: str = ""  # the words the figure came from
+    chars: int = 0      # readable text the posting had
+
+
+def check(job: dict, max_years: int | None) -> Check:
+    """Whether a posting fits max_years of experience, and why.
+
+    Years asked: the board's own experience field wins when it has one (Keka,
+    Zoho, Darwinbox, a JSON-LD experienceRequirements); otherwise the
+    description is read - minus its nice-to-have and benefits sections, whose
+    figures are no bar ("Nice to have: 3+ years of Kubernetes"). A level in
+    the title counts either way, and the higher bar wins.
+
+    When the rest of the posting states no figure, those sections are read
+    after all: Workday postings and many others put their only experience
+    figure under "Preferred Qualifications" ("7+ years of relevant
+    experience"), and a field line such as "Work experience: 2+ years" right
+    after "Compensation: ..." lands in a benefits section. Only figures in a
+    sentence about experience count there, so "vesting over 4 years" is no
+    bar, and a figure whose own clause says "preferred" or "a plus" still is not.
+
+    Decision: over when the bar is above max_years; unverified when no bar was
+    found AND the posting was never read (too little text to have stated one);
+    pass otherwise. Callers decide what unverified means for them."""
+    title = job.get("title", "") or ""
+    full = _plain(job.get("description") or "")
+    chars = len(" ".join(full.split()))
     stated = job.get("years_min")
-    if stated in (None, ""):
+    if stated not in (None, ""):
+        years, via = int(stated), "board field"
+        high = job.get("years_max")
+        evidence = f"{stated}-{high} years" if high not in (None, "") else f"{stated} years"
+    else:
         from .details.sections import without
-        text = without(_plain(job.get("description") or ""), {"nice", "benefits"})
-        return required_years(job.get("title", ""), text)
-    level = title_level_years(job.get("title", ""))
-    return max(int(stated), level) if level is not None else int(stated)
+        years, evidence = _text_years_found(title, without(full, {"nice", "benefits"}))
+        via = "requirements"
+        if years is None:
+            years, evidence = _text_years_found(title, full, stray_ok=False)
+            via = "whole posting"
+    level = title_level_years(title)
+    if level is not None and (years is None or level > years):
+        years, via, evidence = level, "title level", title
+    if years is None:
+        via = "none stated"
+    if max_years is None:
+        decision = "pass"
+    elif years is not None:
+        decision = "over" if years > max_years else "pass"
+    else:
+        decision = "pass" if chars >= READABLE_CHARS else "unverified"
+    return Check(decision, years, via, evidence, chars)
+
+
+def job_years(job: dict) -> int | None:
+    """Years a posting asks for, None when it states none (see check)."""
+    return check(job, None).years
 
 
 def too_senior(job: dict, max_years: int | None) -> bool:
     """True when the posting's stated bar is above max_years."""
-    if max_years is None:
-        return False
-    need = job_years(job)
-    return need is not None and need > max_years
+    return max_years is not None and check(job, max_years).decision == "over"
 
 
 # Too ambiguous to count from prose: "Section C", "go live", "the API team".
