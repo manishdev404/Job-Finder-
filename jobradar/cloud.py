@@ -11,8 +11,11 @@ every pushed row is kept in the local `cloud_pushed` table. A push that fails
 next sync - that is the retry. Rows deleted locally are deleted there too.
 
 Set SUPABASE_URL and SUPABASE_SECRET_KEY in .env to turn it on. Every
-scan then syncs jobs by itself; the web page's Sync buttons and
-`./start.sh sync` push whatever is pending.
+scan then syncs jobs by itself - at every cloud_push_every percent of the
+scan (default 25: at 25, 50 and 75%) and once when it ends, not after each
+group of companies, so Supabase sees a handful of requests per scan. The
+local page reads jobradar.db and shows every group at once regardless. The
+web page's Sync buttons and `./start.sh sync` push whatever is pending.
 """
 from __future__ import annotations
 
@@ -34,7 +37,7 @@ TABLES: dict[str, dict] = {
         "key": ("id",),
         "cols": ("id", "name", "board", "slug", "careers_url", "domain", "source", "enabled",
                  "note", "india_jobs", "india_tech_jobs", "checked_at", "added_at"),
-        "batch": 1000,
+        "batch": 5000,
     },
     "jobs": {
         "key": ("id",),
@@ -43,21 +46,26 @@ TABLES: dict[str, dict] = {
                  "description", "experience", "role", "role_rank", "role_bonus", "work_mode",
                  "employment_type", "salary", "closes_at", "first_posted", "years_min",
                  "years_max", "skills", "skills_nice"),
-        "batch": 200,          # descriptions run to 20 KB each
+        "batch": 5000,         # rows per request at most; MAX_BYTES usually decides first
     },
     "applications": {
         "key": ("id",),
         "cols": ("id", "job_id", "company", "title", "url", "status", "applied_at", "updated_at",
                  "notes", "source", "location", "experience", "skills", "applied_by", "resume",
                  "proof", "queued_at"),
-        "batch": 1000,
+        "batch": 5000,
     },
     "application_events": {
         "key": ("app_id", "status", "at"),
         "cols": ("app_id", "status", "at"),
-        "batch": 1000,
+        "batch": 5000,
     },
 }
+
+# One request carries as many changed rows as fit in this many bytes of JSON -
+# the size the old fixed 200-job batches reached at worst (descriptions run to
+# 20 KB), so no request is bigger than before, and most pushes are one request.
+MAX_BYTES = 4_000_000
 
 # What each button pushes. "jobs" brings the application history along: a
 # status set on a job lives in applications.
@@ -177,12 +185,25 @@ def pending(store, table: str) -> tuple[list[dict], list[str], dict[str, str]]:
     return rows, gone, hashes
 
 
+def _chunks(rows: list[dict], max_rows: int, max_bytes: int = 0):
+    """Rows in as few requests as fit: each at most max_rows and max_bytes."""
+    max_bytes = max_bytes or MAX_BYTES
+    part, size = [], 0
+    for r in rows:
+        b = len(json.dumps(r, default=str)) + 1
+        if part and (len(part) >= max_rows or size + b > max_bytes):
+            yield part
+            part, size = [], 0
+        part.append(r)
+        size += b
+    if part:
+        yield part
+
+
 def push_table(store, table: str) -> dict:
     spec = TABLES[table]
     rows, gone, hashes = pending(store, table)
-    n = spec["batch"]
-    for i in range(0, len(rows), n):
-        part = rows[i:i + n]
+    for part in _chunks(rows, spec["batch"]):
         _upsert(table, part, spec["key"])
         # Recorded batch by batch: a failure halfway keeps what already went.
         store.db.executemany(
@@ -230,8 +251,9 @@ def meta_values(root: Path, cfg: dict, store) -> dict[str, object]:
 
 
 def push_meta(root: Path, cfg: dict, store) -> int:
+    """The page facts that changed, all in one request."""
     _ensure_table(store)
-    sent = 0
+    rows, hashes = [], {}
     for key, value in meta_values(root, cfg, store).items():
         # synced_at always differs; leave it out of the comparison
         h = _hash({k: v for k, v in value.items() if k != "synced_at"}
@@ -240,20 +262,35 @@ def push_meta(root: Path, cfg: dict, store) -> int:
                                (key,)).fetchone()
         if old and old["hash"] == h:
             continue
-        _upsert("meta", [{"key": key, "value": value}], ("key",))
-        store.db.execute("INSERT OR REPLACE INTO cloud_pushed (tbl, key, hash) "
-                         "VALUES ('meta', ?, ?)", (key, h))
+        rows.append({"key": key, "value": value})
+        hashes[key] = h
+    if rows:
+        _upsert("meta", rows, ("key",))
+        store.db.executemany("INSERT OR REPLACE INTO cloud_pushed (tbl, key, hash) "
+                             "VALUES ('meta', ?, ?)", list(hashes.items()))
         store.db.commit()
-        sent += 1
-    return sent
+    return len(rows)
+
+
+def milestone(done: int, total: int, every: int) -> int:
+    """How many `every`-percent steps of a scan are complete: with every=25,
+    0 below 25%, then 1, 2, 3 - and 4 at 100%. A scan pushes to Supabase when
+    this goes up (and once at its end), not after each group it saves: a full
+    scan is ~100 groups of 50 companies, and every push is a few requests.
+    every >= 100 (or <= 0): nothing until the end."""
+    if total <= 0 or every <= 0 or every >= 100:
+        return 0
+    return (min(done, total) * 100 // total) // every
 
 
 # --- what callers use ---------------------------------------------------------------
 
-def sync(root: Path, cfg: dict, store, groups=("companies", "jobs"), full: bool = False) -> dict:
+def sync(root: Path, cfg: dict, store, groups=("companies", "jobs"), full: bool = False,
+         meta: bool = True) -> dict:
     """Push every pending row of the groups named, then the page facts.
     full: forget what was pushed and send everything again (after the Supabase
-    tables were emptied or recreated). Raises CloudError on failure."""
+    tables were emptied or recreated). meta=False: rows only - a scan's
+    milestones leave the page facts for its end. Raises CloudError on failure."""
     if not enabled():
         raise CloudError("Supabase is not set up: add SUPABASE_URL and "
                          "SUPABASE_SECRET_KEY to .env")
@@ -269,7 +306,8 @@ def sync(root: Path, cfg: dict, store, groups=("companies", "jobs"), full: bool 
                     result[table] = push_table(store, table)
             if full:
                 store.db.execute("DELETE FROM cloud_pushed WHERE tbl = 'meta'")
-            result["meta"] = push_meta(root, cfg, store)
+            if meta:
+                result["meta"] = push_meta(root, cfg, store)
             _status["last"] = result
             return result
         except CloudError as e:
@@ -279,21 +317,27 @@ def sync(root: Path, cfg: dict, store, groups=("companies", "jobs"), full: bool 
             _status.update(running=False, at=time.time())
 
 
-# Scans call sync_soon after every group they save: it returns at once and one
-# background thread pushes, merging requests that arrive while it works.
+# Scans call sync_soon at their milestones (milestone above) and at the end;
+# the page's own edits call it at once. It returns at once and one background
+# thread pushes, merging requests that arrive while it works.
 _wanted: set[str] = set()
 _wanted_lock = threading.Lock()
 _worker: threading.Thread | None = None
+_META = "meta"                       # in _wanted: someone asked for the page facts too
 
 
-def sync_soon(root: Path, load_cfg, open_store, *groups: str) -> None:
+def sync_soon(root: Path, load_cfg, open_store, *groups: str, meta: bool = True) -> None:
     """load_cfg / open_store: callables, run in the worker thread (sqlite
-    connections belong to the thread that opened them)."""
+    connections belong to the thread that opened them). meta=False: rows
+    only (a scan's milestone); merged with a request that wants them, the
+    page facts go too."""
     global _worker
     if not enabled():
         return
     with _wanted_lock:
         _wanted.update(groups or ("jobs",))
+        if meta:
+            _wanted.add(_META)
         if _worker is not None:          # running: it picks these up next
             return
 
@@ -302,12 +346,13 @@ def sync_soon(root: Path, load_cfg, open_store, *groups: str) -> None:
             while True:
                 with _wanted_lock:
                     todo = tuple(g for g in GROUPS if g in _wanted)
+                    with_meta = _META in _wanted
                     _wanted.clear()
-                    if not todo:
+                    if not todo and not with_meta:
                         _worker = None   # under the lock: no request slips past
                         return
                 try:
-                    sync(root, load_cfg(), open_store(), todo)
+                    sync(root, load_cfg(), open_store(), todo, meta=with_meta)
                 except Exception as e:  # noqa: BLE001 - kept in status; retried next time
                     _status["error"] = f"{type(e).__name__}: {e}"[:300]
                     print(f"cloud sync: {_status['error']}", flush=True)

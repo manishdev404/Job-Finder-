@@ -132,3 +132,8 @@ alerts:
 # details:
 #   browser: true             # render pages drawn by JavaScript in headless Chromium
 #   browser_max: 25           # at most this many renders per scan
+
+# Supabase (optional): a scan saves to jobradar.db as it goes and copies its results
+# to Supabase at every cloud_push_every percent of the scan and at its end.
+# 100 = only at the end. Fewer pushes, fewer Supabase requests.
+cloud_push_every: 25
