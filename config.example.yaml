@@ -9,6 +9,22 @@ email:
 # ---- your resume ----
 resume_path: resume.pdf                # your CV, gitignored
 
+# ---- your skills (jobradar/skill.py) ----
+# Your own ratings: top = 10/10, good = 8/10. Shown first, in this order,
+# whatever the resume shows.
+# Everything else is ranked from the resume (work 3, project 2, listed 1).
+# Spelling is forgiving: "node", "postgress", "rest api" all resolve.
+skills:
+  # Tier A
+  top: [Java, JavaScript, TypeScript, Node.js, Express.js, Firebase, PostgreSQL, Git,
+        Python, RAG, LLM APIs, React, Next.js, Tailwind CSS, REST APIs, FastAPI, CRUD,
+        MySQL, NoSQL, SQL, OOP, Data Structures and Algorithms, DBMS, Operating Systems,
+        Computer Networks, System Design, SDLC, Claude Code, Gemini CLI, OpenAI Codex,
+        Microservices]
+  # Tier B, then tier C (the code has two tiers, so C sits at the end of good)
+  good: [Spring Boot, Spring MVC, MongoDB, Postman, React Query, Zustand,
+         Antigravity, GitHub Copilot, Algolia, PayU, SendGrid]
+
 # ---- companies you want watched ----
 # companies.json (in the repo) lists ~5,500 companies with India careers
 # pages; it is loaded into jobradar.db on the first run. Delete this line to
