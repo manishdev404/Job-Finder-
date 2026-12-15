@@ -19,6 +19,7 @@ digest_preview.html
 alert_preview.html
 agent-pilot/
 .auto_email.json
+.timed-crawl.lock
 
 .DS_Store
 .env

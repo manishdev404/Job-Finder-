@@ -121,6 +121,23 @@ A restart within those hours does not scan again.
 `install.sh` registers two launchd jobs: daily alerts at 09:30, weekly digest
 Mondays at 09:00.
 
+### Linux: crawl on a timer, no page
+
+```bash
+./timer.sh on       # set up once; stays on after restarts
+./timer.sh status   # next slot and the last crawls
+./timer.sh now      # crawl now, outside the schedule
+./timer.sh log      # the last crawl's output
+./timer.sh off      # take it away
+```
+
+While you are logged in, a systemd timer starts `timed-crawl.sh` every 2 hours
+on the half hour (12:30, 2:30, 4:30 ...). It reads every company's board, scores
+what is new, emails openings new since the last email, and exits. Nothing of
+Job Radar runs between slots. A slot missed while the laptop was asleep or off
+runs once when it is back. While the web app is running, the timer leaves
+scanning to it.
+
 ## Google Sheet tracker
 
 Setting a job to **Applied** (main page or History) can also add it to a Google
