@@ -10,12 +10,18 @@ export const isCloud = () =>
   process.env.JOBRADAR_DATA === "supabase" ||
   (!!process.env.VERCEL && process.env.JOBRADAR_DATA !== "local");
 
+// A setting as typed in Vercel, without stray quotes or spaces around it.
+const env = (name: string) => (process.env[name] || "").trim().replace(/^["']|["']$/g, "").trim();
+
 function settings() {
-  const url = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
-  const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_KEY || "";
+  const url = (env("SUPABASE_URL") || env("NEXT_PUBLIC_SUPABASE_URL")).replace(/\/+$/, "");
+  const key = env("SUPABASE_SECRET_KEY") || env("SUPABASE_SERVICE_ROLE_KEY") ||
+    env("SUPABASE_SERVICE_KEY");
   if (!url || !key) {
-    throw new Error("SUPABASE_URL and SUPABASE_SECRET_KEY are not set in this deployment");
+    // Names only, never values: which Supabase settings this deployment does see.
+    const seen = Object.keys(process.env).filter((k) => /SUPABASE|JOBRADAR/i.test(k)).sort();
+    const missing = [!url && "SUPABASE_URL", !key && "SUPABASE_SECRET_KEY"].filter(Boolean).join(" and ");
+    throw new Error(`${missing} not set in this deployment (settings it sees: ${seen.join(", ") || "none"})`);
   }
   return { url, key };
 }
