@@ -324,7 +324,24 @@ _ABROAD = re.compile(r"\b(israel|ramat gan|tel aviv|united states|usa|new york|s
                      r"austin|boston|chicago|canada|toronto|vancouver|united kingdom|london|ireland|"
                      r"dublin|germany|berlin|munich|france|paris|netherlands|amsterdam|poland|warsaw|"
                      r"spain|madrid|portugal|lisbon|singapore|dubai|uae|australia|sydney|melbourne|"
-                     r"japan|tokyo|philippines|manila|vietnam|brazil|mexico)\b", re.I)
+                     r"japan|tokyo|philippines|manila|vietnam|brazil|mexico|argentina|buenos aires|"
+                     r"chile|colombia|peru|costa rica|saudi arabia|riyadh|jeddah|qatar|doha|egypt|cairo|"
+                     r"turkey|istanbul|ankara|south africa|nigeria|kenya|indonesia|jakarta|malaysia|"
+                     r"kuala lumpur|thailand|bangkok|korea|seoul|china|shanghai|beijing|hong kong|taiwan|"
+                     r"italy|milan|rome|switzerland|zurich|geneva|sweden|stockholm|norway|oslo|denmark|"
+                     r"copenhagen|finland|helsinki|belgium|brussels|austria|vienna|czech|prague|romania|"
+                     r"bucharest|hungary|budapest|greece|athens|new zealand|auckland|los angeles|"
+                     r"redwood city|palo alto|mountain view|sunnyvale|san jose|denver|atlanta|dallas|"
+                     r"houston|miami|raleigh|washington|pittsburgh|philadelphia|minneapolis|"
+                     r"salt lake city|portland|edinburgh|manchester|cambridge|oxford|krakow|lagos|nairobi)\b",
+                     re.I)
+# Not a title: the words around one on a job card.
+_CARD_NOISE = re.compile(r"^(apply( now)?|view( job| details)?|details|learn more|read more|know more|"
+                         r"full[- ]time|part[- ]time|remote|hybrid|on-?site|new|[•|/·\-–,]+)$", re.I)
+# A listing filtered by department, team or place ("/jobs?department=Marketing")
+# is a list of jobs, not one.
+_FILTER_LINK = re.compile(r"[?&](department|dept|team|location|category|function|page|q|query|search|"
+                          r"filter|type|office|country|city)=", re.I)
 
 
 def _is_aggregator(url: str) -> bool:
@@ -333,13 +350,17 @@ def _is_aggregator(url: str) -> bool:
 
 
 class _Links(HTMLParser):
+    """Every link: (href, its whole text, (line, column), its text pieces).
+    The pieces are the separate texts inside it - on a job card the title,
+    team and place, which joined would read 'Backend EngineerTechBengaluru'."""
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.links, self._href, self._buf = [], None, []
+        self.links, self._href, self._buf, self._at = [], None, [], (0, 0)
 
     def handle_starttag(self, tag, attrs):
         if tag == "a":
-            self._href, self._buf = dict(attrs).get("href"), []
+            self._href, self._buf, self._at = dict(attrs).get("href"), [], self.getpos()
 
     def handle_data(self, data):
         if self._href is not None:
@@ -347,9 +368,23 @@ class _Links(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag == "a" and self._href is not None:
+            pieces = [p for p in (re.sub(r"\s+", " ", b).strip() for b in self._buf) if p]
             self.links.append((self._href, re.sub(r"\s+", " ", "".join(self._buf)).strip(),
-                               self.getpos()[0]))
+                               self._at, pieces))
             self._href = None
+
+
+def _card_title(text: str, pieces: list[str]) -> str:
+    """The job's title from a link's text: on a card, the first piece that
+    names a job in two words or more ('Backend Engineer', not the 'Engineering'
+    team label), else the first that names one at all, else the whole text."""
+    words = [p for p in pieces if not _CARD_NOISE.match(p) and 4 <= len(p) <= 90]
+    if len(words) < 2:
+        return text
+    for p in words:
+        if _JOBWORD.search(p) and len(p.split()) >= 2 and not _NOT_JOB.search(p):
+            return p
+    return next((p for p in words if _JOBWORD.search(p)), text)
 
 
 def _jsonld_jobs(page: str) -> list[dict]:
@@ -362,9 +397,20 @@ def page(name: str, slug: str) -> list[dict]:
     if _is_aggregator(slug):
         return []                    # a job site, not an employer
     base, html = _page(slug)
+    return page_jobs(name, base, html)
+
+
+def page_jobs(name: str, base: str, html: str) -> list[dict]:
+    """The jobs in a careers page's HTML, however it was fetched: a plain
+    request here, or a browser that ran the page's scripts (the crawl agent)."""
     if _is_aggregator(base):
         return []
-    page_india = bool(_INDIA.search(_text(html)))
+    # A job with no place of its own is taken to be in India only when the
+    # page names India and no place abroad: right for an Indian startup's page,
+    # wrong for a global one (Danone's Buenos Aires job came out 'India').
+    # Left blank, the scan reads the posting and decides on what it says.
+    plain = _text(html)
+    page_india = bool(_INDIA.search(plain)) and not _ABROAD.search(plain)
     out, seen = [], set()
     for d in _jsonld_jobs(html):
         locs = d.get("jobLocation") or []
@@ -386,9 +432,14 @@ def page(name: str, slug: str) -> list[dict]:
         parser.feed(html)
     except Exception:  # noqa: BLE001 - broken markup: keep what was parsed
         pass
-    lines = html.splitlines()
+    lines = html.splitlines(keepends=True)
+    starts = [0]
+    for ln in lines:
+        starts.append(starts[-1] + len(ln))
     host = urlparse(base).netloc
-    for href, text, line in parser.links:
+    at_of = [starts[min(len(starts) - 1, max(0, ln - 1))] + c for _, _, (ln, c), _ in parser.links]
+    for k, (href, glued, _pos, pieces) in enumerate(parser.links):
+        text = " ".join(pieces) or glued     # 'Business • Bangalore', not 'Business•BangaloreApply' 
         if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
         if not (4 <= len(text) <= 90) or not _JOBWORD.search(text) or _NOT_JOB.search(text):
@@ -396,6 +447,8 @@ def page(name: str, slug: str) -> list[dict]:
         if _NOT_JOB_TEXT.search(text):
             continue
         url = urljoin(base, href)
+        if _FILTER_LINK.search(url) and len(text.split()) <= 2:
+            continue
         where = urlparse(url)
         if where.netloc not in (host, "") and not re.search(r"job|career|apply|posting", url, re.I):
             continue
@@ -407,16 +460,50 @@ def page(name: str, slug: str) -> list[dict]:
         if url in seen:
             continue
         seen.add(url)
-        near = _text(" ".join(lines[max(0, line - 3):line + 3]))
-        city = _INDIA.search(text) or _ABROAD.search(text) or _INDIA.search(near) or _ABROAD.search(near)
-        out.append(_norm(name, text, url, city.group(0) if city else ("India" if page_india else ""),
+        title = _card_title(text, pieces)
+        # Where, in order: the card's own text; then the page after the link up
+        # to the next link (a card's place often follows its title); and, for
+        # the first job only, the page just before it - the header ("Offices
+        # in Bengaluru"). Before any later job sits the previous card's tail,
+        # whose city is not this job's. Measured in characters: a page a
+        # browser hands back can be one line long.
+        at = at_of[k]
+        end = min(at + 1500, at_of[k + 1] if k + 1 < len(at_of) else len(html))
+        hays = [text, _text(html[at:max(end, at)])]
+        if not out:
+            hays.append(_text(html[max(0, at - 300):at]))
+        city = None
+        for n, hay in enumerate(hays):
+            home, abroad = _INDIA.search(hay), _ABROAD.search(hay)
+            if n and home and abroad:
+                continue        # page text naming offices everywhere says nothing of this job
+            city = home or abroad
+            if city:
+                break
+        out.append(_norm(name, title, url, city.group(0) if city else ("India" if page_india else ""),
                          None, "", "page"))
     return out[:150]
+
+
+def browser(name: str, slug: str) -> list[dict]:
+    """A careers page that shows its jobs only after its scripts run: read in
+    headless Chromium (details/browser.py), then exactly like `page`. The crawl
+    agent sets this board when the plain reader finds nothing on a page that a
+    browser reads. No AI: a browser is still just the crawler."""
+    if _is_aggregator(slug):
+        return []
+    from .details.browser import render
+    html = render(slug, timeout=30)
+    if not html:
+        # An error, not an empty board: the scan then keeps this company's jobs
+        # open instead of marking them closed because the browser failed.
+        raise RuntimeError("the browser could not load the page")
+    return page_jobs(name, slug, html)
 
 
 BOARDS.update({
     "smartrecruiters": smartrecruiters, "bamboohr": bamboohr, "recruitee": recruitee,
     "breezy": breezy, "pinpoint": pinpoint, "teamtailor": teamtailor, "jobvite": jobvite,
     "jazzhr": jazzhr, "freshteam": freshteam, "icims": icims, "workdaysite": workdaysite,
-    "successfactors": successfactors, "phenom": phenom, "page": page,
+    "successfactors": successfactors, "phenom": phenom, "page": page, "browser": browser,
 })

@@ -70,3 +70,22 @@ assert detect_board("https://wd3.myworkdaysite.com/recruiting/magna/Magna/job/x"
     ("workdaysite", "wd3/magna/Magna")
 assert careers_url("jobvite", "acme") == "https://jobs.jobvite.com/acme/jobs"
 print("extra boards tests PASS")
+
+# --- job cards a browser renders: one long line, title/team/place inside one link -----------
+PAGES["https://uc.in/careers"] = (
+    '<html><body><p>Offices across India</p>'
+    '<a href="/jobDetail?id=1"><h3>Category Manager - Copy</h3><span>Business</span><span>•</span>'
+    '<span>Bangalore</span><button>Apply now</button></a>'
+    '<a href="/jobDetail?id=2"><span>People Success</span><h3>Manager - Talent Acquisition</h3>'
+    '<span>Gurgaon</span><span>Apply now</span></a>'
+    '<a href="/jobDetail?id=3"><h3>Backend Engineer</h3></a><span>Pune</span>'
+    '<a href="/jobs?department=Marketing">Marketing</a>'
+    '<a href="/jobDetail?id=4"><h3>Frontend Engineer</h3></a></body></html>')
+got = [(j["title"], j["location"]) for j in bm.page("UC", "https://uc.in/careers")]
+assert got == [("Category Manager - Copy", "Bangalore"), ("Manager - Talent Acquisition", "Gurgaon"),
+               ("Backend Engineer", "Pune"), ("Frontend Engineer", "India")], got
+# a global page that also names India: no guessing, the posting decides later
+PAGES["https://box.com/careers"] = ('<p>Offices in Redwood City, London, Tokyo and Bengaluru... India</p>'
+                                    + "\n" * 5 + '<a href="/jobs/9/sales-exec">Account Executive</a>')
+assert bm.page("Box", "https://box.com/careers")[0]["location"] == "", "global page: no India guess"
+print("job card tests PASS")

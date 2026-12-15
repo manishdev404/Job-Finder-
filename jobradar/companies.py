@@ -101,6 +101,7 @@ def careers_url(board: str, slug: str) -> str:
         "successfactors": f"https://{slug}/search/",
         "phenom": slug,
         "page": slug,
+        "browser": slug,
     }.get(board, "")
 
 
