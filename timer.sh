@@ -20,18 +20,20 @@ NAME=jobradar-crawl
 on() {
   [ -x .venv-linux/bin/python ] || { echo "Run ./start.sh once first: it installs what the crawler needs."; exit 1; }
   [ -f config.yaml ] || { echo "config.yaml is missing: cp config.example.yaml config.yaml, then edit it."; exit 1; }
-  chmod +x timed-crawl.sh
   mkdir -p "$UNITS"
   # systemd reads % in a unit as a specifier: double any in the folder's path.
   local exe="${DIR//%/%%}/timed-crawl.sh"
 
+  # Run through bash, not as a program: an editor or a checkout that saves
+  # timed-crawl.sh again drops its executable bit, and systemd would then
+  # refuse the slot ("203/EXEC ... Permission denied").
   cat > "$UNITS/$NAME.service" <<EOF
 [Unit]
 Description=Job Radar: crawl every company, score and email what is new
 
 [Service]
 Type=oneshot
-ExecStart="$exe"
+ExecStart=/bin/bash "$exe"
 # In the background at low priority, so the laptop stays as quick as before.
 Nice=10
 IOSchedulingClass=idle
@@ -69,8 +71,11 @@ off() {
 
 status() {
   systemctl --user list-timers "$NAME.timer" --all --no-pager
-  if systemctl --user is-active --quiet "$NAME.service"; then
-    echo; echo "A crawl is running now (./timer.sh log shows how far it is)."
+  # A oneshot service is "activating" for as long as its crawl runs, never "active".
+  if [ "$(systemctl --user is-active "$NAME.service" 2>/dev/null)" = activating ]; then
+    local batch
+    batch=$(grep -o 'batch [0-9]*/[0-9]*' logs/timed-crawl.log 2>/dev/null | tail -1)
+    echo; echo "A crawl is running now${batch:+, at $batch} (./timer.sh log shows more)."
   fi
   echo; echo "Last crawls:"
   grep 'timed crawl:' jobradar.log 2>/dev/null | tail -n 6 || echo "  none yet"
