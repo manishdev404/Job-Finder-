@@ -42,9 +42,10 @@ def session() -> requests.Session:
 
 
 def set_timeout(seconds: float) -> None:
-    """This thread's request timeout. The scan's fast queue gives a board a few
-    seconds and no second try - a board that needs more goes to the slow
-    queue, whose threads keep the full TIMEOUT and its retry."""
+    """This thread's request timeout, set for each board it reads. The scan's
+    fast queue gives a board a few seconds and no second try - a board that
+    needs more goes to the slow queue, whose boards get the full TIMEOUT and
+    its retry."""
     _local.timeout = float(seconds)
 
 

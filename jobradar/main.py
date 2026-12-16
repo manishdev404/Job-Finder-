@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import argparse
 import bisect
-from collections import Counter
+from collections import Counter, deque
 import json
+import queue
 import re
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -374,53 +376,94 @@ def fetch_boards(entries: list[dict], cfg: dict, store: Store, lanes: dict | Non
     """Read every board; yield (entry, jobs, error) as each one finishes.
 
     Two queues, so a slow careers site never holds up a fast one:
-      fast  most of the workers (fetch_concurrency less slow_concurrency),
-            each request given fast_timeout seconds and no second try
-      slow  a few workers with the full timeout and its retry; boards that
-            took slow_after_secs or more last time start here, and a board
-            that times out in the fast queue is handed here to try again
-    Each board's read time is saved, so the next scan sorts it straight
-    into the right queue. `lanes`, when given, gets the counts."""
+      fast  each request given fast_timeout seconds and no second try; kept in
+            the order given (the Scan button puts the boards with India tech
+            jobs first, so results show up sooner)
+      slow  the full timeout and its retry; boards that took slow_after_secs or
+            more last time, slowest first, and a board that times out in the
+            fast queue is handed to the front of it to try again
+    The fetch_concurrency workers serve both queues: slow_concurrency of them
+    take a slow board first and the rest a fast one first, and a worker whose
+    own queue is empty helps with the other one. So no worker sits idle while
+    boards are still waiting, and the slow sites, started longest first, end
+    about when the fast ones do instead of trailing the scan on a few workers.
+    Each board's read time is saved (on a clock that stops while the computer
+    sleeps), so the next scan sorts it straight into the right queue. `lanes`,
+    when given, gets the counts."""
+    stats = lanes if lanes is not None else {}
+    stats.update(fast=0, slow=0, moved=0)
+    if not entries:
+        return
     workers = max(2, int(cfg.get("fetch_concurrency", 10)))
     slow_workers = min(workers - 1, max(1, int(cfg.get("slow_concurrency", max(2, workers // 4)))))
     cutoff = float(cfg.get("slow_after_secs", 8))
+    timeout = {"fast": float(cfg.get("fast_timeout", 8)), "slow": float(net.TIMEOUT)}
     known = store.board_speeds()
+    queues: dict[str, deque] = {"fast": deque(), "slow": deque()}
+    for e in entries:
+        lane = "slow" if known.get(e["name"], 0) >= cutoff else "fast"
+        queues[lane].append(e)
+        stats[lane] += 1
+    # Longest first: the slowest board starts at once instead of last, where it
+    # alone would decide when the scan ends.
+    queues["slow"] = deque(sorted(queues["slow"], key=lambda e: -known.get(e["name"], 0)))
+
     secs: dict[str, float] = {}
-    stats = lanes if lanes is not None else {}
-    stats.update(fast=0, slow=0, moved=0)
+    cond = threading.Condition()
+    left = [len(entries)]         # boards not read for good: a fast one may still move
+    stop = [False]
+    done: queue.SimpleQueue = queue.SimpleQueue()
 
-    def read(entry: dict):
-        t = time.time()
-        jobs, err = sources.fetch_company(entry)
-        return entry, jobs, err, time.time() - t
+    def take(order: tuple[str, str]):
+        with cond:
+            while not stop[0]:
+                for lane in order:
+                    if queues[lane]:
+                        return queues[lane].popleft(), lane
+                if not left[0]:
+                    return None
+                cond.wait()       # both queues empty, but a running fast board may move
+            return None
 
-    fast = ThreadPoolExecutor(workers - slow_workers, initializer=net.set_timeout,
-                              initargs=(float(cfg.get("fast_timeout", 8)),), thread_name_prefix="fast")
-    slow = ThreadPoolExecutor(slow_workers, initializer=net.set_timeout,
-                              initargs=(net.TIMEOUT,), thread_name_prefix="slow")
-    pending = {}
-    try:
-        for e in entries:
-            lane = "slow" if known.get(e["name"], 0) >= cutoff else "fast"
-            pending[(slow if lane == "slow" else fast).submit(read, e)] = lane
-            stats[lane] += 1
-        while pending:
-            done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for fut in done:
-                lane = pending.pop(fut)
-                entry, jobs, err, took = fut.result()
+    def work(order: tuple[str, str]) -> None:
+        while (got := take(order)) is not None:
+            entry, lane = got
+            net.set_timeout(timeout[lane])
+            # monotonic, not time.time(): a laptop that sleeps mid-scan would
+            # otherwise mark every board then in flight as slow
+            t = time.monotonic()
+            try:
+                jobs, err = sources.fetch_company(entry)
+            except Exception as e:  # noqa: BLE001 - never raises, but a dead worker would hang the scan
+                jobs, err = [], f"{type(e).__name__}: {e}"
+            took = time.monotonic() - t
+            with cond:
                 secs[entry["name"]] = secs.get(entry["name"], 0) + took
                 if lane == "fast" and _timed_out(err):
-                    pending[slow.submit(read, entry)] = "slow"
+                    queues["slow"].appendleft(entry)
                     stats["moved"] += 1
+                    cond.notify()
                     continue
-                yield entry, jobs, err
+                left[0] -= 1
+                if not left[0]:
+                    cond.notify_all()     # the waiting workers can go home
+            done.put((entry, jobs, err))
+
+    for i in range(workers):
+        lane = "slow" if i < slow_workers else "fast"
+        threading.Thread(target=work, args=((lane, "fast" if lane == "slow" else "slow"),),
+                         name=f"{lane}-{i}", daemon=True).start()
+    try:
+        for _ in range(len(entries)):
+            yield done.get()
     finally:
         # a scan that stopped early does not wait for the boards still queued
-        fast.shutdown(wait=False, cancel_futures=True)
-        slow.shutdown(wait=False, cancel_futures=True)
-        if secs:
-            store.save_board_speeds(secs)
+        with cond:
+            stop[0] = True
+            cond.notify_all()
+            took = dict(secs)
+        if took:
+            store.save_board_speeds(took)
 
 
 def start_crawl(cfg: dict, store: Store, source: str, fresh: set[str],

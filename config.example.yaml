@@ -124,7 +124,8 @@ alerts:
 # ---- scan speed ----
 # fetch_concurrency: 16       # boards read at once
 # Slow careers sites get their own queue so they never hold up the fast ones.
-# slow_concurrency: 4         # of those workers, how many serve the slow queue
+# Every worker serves both queues: a worker whose own queue is empty helps the other.
+# slow_concurrency: 4         # of those workers, how many take a slow board first
 # slow_after_secs: 8          # a board this slow last time starts in the slow queue
 # fast_timeout: 8             # seconds a fast-queue request gets; a timeout moves the board to the slow queue
 

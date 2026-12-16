@@ -259,7 +259,8 @@ calls = []
 
 
 def fake_fetch(entry):
-    lane = threading.current_thread().name.split("_")[0]
+    # any worker may read either queue's boards: the timeout tells the queue
+    lane = "fast" if net._timeout() < net.TIMEOUT else "slow"
     calls.append((entry["name"], lane, net._timeout()))
     if entry["name"] == "Flaky" and lane == "fast":
         return [], "ReadTimeout: HTTPSConnectionPool(host='x', port=443): Read timed out. (read timeout=8)"
@@ -281,4 +282,44 @@ assert seen["Slowpoke"] == [("slow", net.TIMEOUT)], "slow last time: straight to
 assert seen["Flaky"] == [("fast", 8.0), ("slow", net.TIMEOUT)], "timed out fast: tried again slow"
 assert lanes == {"fast": 3, "slow": 1, "moved": 1}, lanes
 assert set(st.board_speeds()) == {"A", "B", "Flaky", "Slowpoke"}
+
+# Nothing left in the fast queue: every worker helps the slow one, slowest first.
+slow_names = [f"S{i}" for i in range(8)]
+st.save_board_speeds({n: 10.0 + i for i, n in enumerate(slow_names)})     # S7 the slowest
+started, running, most = [], [0], [0]
+gate = threading.Lock()
+
+
+def sleepy_fetch(entry):
+    with gate:
+        started.append(entry["name"])
+        running[0] += 1
+        most[0] = max(most[0], running[0])
+    time.sleep(0.2)
+    with gate:
+        running[0] -= 1
+    return [], None
+
+
+m.sources.fetch_company = sleepy_fetch
+lanes = {}
+out = list(m.fetch_boards([{"name": n} for n in slow_names], {"fetch_concurrency": 4}, st, lanes))
+assert len(out) == 8 and lanes == {"fast": 0, "slow": 8, "moved": 0}, lanes
+assert most[0] == 4, f"all 4 workers read slow boards at once, not just the slow ones: {most[0]}"
+assert set(started[:4]) == {"S7", "S6", "S5", "S4"}, f"slowest first: {started}"
+
+# A scan stopped early ends at once and still saves what it read.
+m.sources.fetch_company = sleepy_fetch
+boards = m.fetch_boards([{"name": f"Q{i}"} for i in range(40)], {"fetch_concurrency": 4}, st)
+next(boards)
+t = time.monotonic()
+boards.close()
+assert time.monotonic() - t < 0.1, "close does not wait for the queued boards"
+assert any(n.startswith("Q") for n in st.board_speeds()), "what it read is saved"
+time.sleep(0.5)                   # the reads in flight end; nobody takes another board
+assert not [th for th in threading.enumerate() if th.name[:5] in ("fast-", "slow-")], \
+    "the workers go home once the scan stops"
+assert len([n for n in st.board_speeds() if n.startswith("Q")]) <= 4
+lanes = {}
+assert list(m.fetch_boards([], {}, st, lanes)) == [] and lanes == {"fast": 0, "slow": 0, "moved": 0}
 print("fast/slow queues PASS")
