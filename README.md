@@ -1,179 +1,81 @@
 # Job Radar
 
-Watches company job boards, scores every opening against your resume, and
-emails you when something worth applying to shows up.
+Crawls the careers pages of about 7,400 companies, keeps the jobs you can take
+in India or remotely, scores each one against your resume, and emails you the
+new ones every 2 hours.
 
-![grid](docs/grid.png)
-
-It tracks 56 companies across seven ATS platforms — Greenhouse, Lever, Ashby,
-Workable, Workday, Oracle Recruiting Cloud — which is what it takes to cover
-both startups and large enterprises on one list.
+![Jobs, with one opened](docs/grid.png)
 
 ## What it does
 
-- **Finds new openings.** Every job gets a stable id, so "new" means new.
-- **Notices when jobs close.** A posting that disappears is marked dead and hidden.
-- **Ranks against your resume.** 0–10 with a reason, from an LLM that reads the
-  job description.
-- **Daily alerts** for a shortlist of companies — email plus a desktop notification.
-- **Weekly digest** every Monday, ranked.
-- **A local web UI** to search and filter everything.
+- **Crawls 25 hiring platforms**: Workday, Greenhouse, Lever, Oracle, Darwinbox,
+  Zoho and more. Fast and slow sites go in separate queues, so slow ones don't
+  hold up the rest.
+- **Filters before any AI runs**: location, then role, seniority and experience.
+- **Scores each job 0–10** against your resume with an LLM. Senior roles are
+  capped in code, so they don't crowd out the jobs you can actually get.
+- **Emails new openings**, newest first, and never sends the same job twice.
+- **Tracks your applications**, with an optional copy in
+  [Google Sheets](docs/sheet-sync.gs) and Supabase.
+- **Uses an AI agent** (LangGraph + Playwright) only on careers pages the
+  crawler can't read.
 
-![email](docs/email.png)
+<p>
+  <img src="docs/history.png" alt="Application history" width="64%">
+  <img src="docs/email.png" alt="New openings email" width="34%">
+</p>
 
-## Why it isn't just keyword matching
+## Quick start
 
-Two rules run in code, not in the prompt, because a model asked nicely will
-comply inconsistently:
-
-**Seniority.** A Senior/Staff/Principal title caps at 3/10 however well the
-skills match. Without this, senior roles held 31 of the top 100 slots and the
-first junior role sat at position #67 — the jobs a new graduate could actually
-get were buried under the ones they could not.
-
-**Relevance.** A role weak on both skills and domain caps at 3/10. Otherwise a
-branch-office internship scores 8/10 for a developer purely because it is an
-internship.
-
-Both are arithmetic on data already stored, so `recap` re-applies them for free.
-
-## Setup
-
-Needs Python 3.11+ and a Mac (the schedules use launchd).
+You need Python 3.11+ and Node.js 20.9+.
 
 ```bash
-git clone https://github.com/manishdev404/Job-Finder-.git
-cd Job-Finder-
-./install.sh
+git clone https://github.com/manishdev404/Job-Finder-.git && cd Job-Finder-
+cp .env.example .env                 # AI key and Gmail App Password
+cp config.example.yaml config.yaml   # your email, resume path and filters
+./start.sh                           # first run installs everything
 ```
 
-Then three things:
+Then open http://localhost:3000. On Windows, use `start.bat`.
 
-**1. Your resume** — put a PDF in the folder, point `resume_path` at it in
-`config.yaml`.
-
-**2. Your keys** — `cp run.example.sh run.sh`, then fill in:
-
-- An LLM key. Any OpenAI-compatible endpoint works; the default is
-  [xkiro](https://xkiro.com) with Mistral Large 3, which has a free tier.
-- A [Gmail App Password](https://myaccount.google.com/apppasswords) for sending
-  mail. Needs 2FA on the account first.
-
-**3. Check it works**
+## Crawl on a timer (Linux)
 
 ```bash
-./run.sh test          # sends a test email
-./run.sh scan          # fetch, diff, score
-./run-web.sh           # http://localhost:3000 (needs Node.js 20.9+)
+./timer.sh on       # crawl, score and email every 2 hours, no page needed
+./timer.sh status   # next run and the last crawls
+./timer.sh off
 ```
-
-## Configuration
-
-```yaml
-companies:
-  - { name: 'Adobe', board: workday, slug: 'adobe/wd5/external_experienced' }
-
-alerts:
-  companies: [Adobe, Oracle, Atlassian]   # checked daily
-  min_score: 6
-
-llm:
-  provider: xkiro
-  model: mistralai/mistral-large-2512
-  daily_token_limit: 1000000
-```
-
-The repo ships `companies.json`, about 7,700 companies with India careers
-pages. `companies_file: companies.json` in `config.yaml` loads it on the first
-run; `companies:` entries are added on top.
-
-`blocked_portals.json` lists job portals (builtin.com, naukri.com, wellfound.com...):
-sites that show other companies' jobs. A company whose careers link is on one of
-them, or whose name is listed there, is never added or scanned, and a job that
-links to one is dropped. Add a site's domain to `domains` when one slips through;
-`allow` keeps an employer's own careers site (careers.linkedin.com) readable.
-
-Find a company's board and slug in its careers URL:
-
-| URL | board | slug |
-|---|---|---|
-| `boards.greenhouse.io/figma` | greenhouse | `figma` |
-| `jobs.ashbyhq.com/ramp` | ashby | `ramp` |
-| `jobs.lever.co/spotify` | lever | `spotify` |
-| `adobe.wd5.myworkdayjobs.com/external_experienced` | workday | `adobe/wd5/external_experienced` |
 
 ## Commands
 
 ```bash
-./run.sh scan          # fetch, diff, score
-./run.sh alert         # check the shortlist, alert if anything opened
-./run.sh digest        # send the weekly email
-./run.sh recap         # re-apply the scoring rules, no tokens
-./run.sh list          # the week's finds in the terminal
-./run-web.sh           # web UI
+./start.sh scan                # crawl only, in the terminal
+./start.sh digest --new-only   # email what's new
+./start.sh test                # send a test email
+./start.sh sync                # copy everything to Supabase
 ```
 
-While the web UI is open (`run-web.sh`, or `start.bat` on Windows) it also
-scans and emails new openings: once when it starts, then every 2 hours. Set
-`auto_email.every_hours` in `config.yaml` to change that, 0 to turn it off.
-A restart within those hours does not scan again.
+## How it's built
 
-`install.sh` registers two launchd jobs: daily alerts at 09:30, weekly digest
-Mondays at 09:00.
+| Part | Stack |
+|---|---|
+| Crawler, scoring, email | Python |
+| API | FastAPI, REST and Server-Sent Events |
+| Web app | Next.js, React, TypeScript |
+| Data | SQLite locally, Supabase (PostgreSQL) in the cloud |
+| Agent | LangGraph, Playwright |
 
-### Linux: crawl on a timer, no page
-
-```bash
-./timer.sh on       # set up once; stays on after restarts
-./timer.sh status   # next slot and the last crawls
-./timer.sh now      # crawl now, outside the schedule
-./timer.sh log      # the last crawl's output
-./timer.sh off      # take it away
-```
-
-While you are logged in, a systemd timer starts `timed-crawl.sh` every 2 hours
-on the half hour (12:30, 2:30, 4:30 ...). It reads every company's board, scores
-what is new, emails openings new since the last email, and exits. Nothing of
-Job Radar runs between slots. A slot missed while the laptop was asleep or off
-runs once when it is back. While the web app is running, the timer leaves
-scanning to it.
-
-## Google Sheet tracker
-
-Setting a job to **Applied** (main page or History) can also add it to a Google
-Sheet tab, or update its row if the link is already there. It uses a small Apps
-Script in the sheet itself, so no Google Cloud key is needed: follow the steps
-at the top of [docs/sheet-sync.gs](docs/sheet-sync.gs), put
-`JOBRADAR_SHEET_URL` and `JOBRADAR_SHEET_TOKEN` in `.env`, restart the web app,
-and check it with `python -m jobradar.sheet`.
-
-## Token budget
-
-Free tiers have a daily cap, so the budget is checked before every request and
-recorded per batch. A run that hits the ceiling stops and resumes next time —
-it can't lock you out of your key.
-
-Jobs are scored 25 per request with compact positional replies. A full 3,400-job
-scan costs about 340K tokens. After that only new postings are scored, which is
-a few thousand a week.
+Design notes are in [OVERVIEW.md](OVERVIEW.md).
 
 ## Tests
 
 ```bash
-for t in tests/test_*.py; do ./.venv/bin/python "$t"; done
+for t in tests/test_*.py; do .venv-linux/bin/python "$t"; done
 ```
-
-Ten suites. Most exist because something broke in use — a threading crash in
-the live scan, an alert that would have fired 142 notifications at once, a
-malformed reply that killed a 3,000-job run.
-
-See [OVERVIEW.md](OVERVIEW.md) for architecture and design notes.
 
 ## Notes
 
 Built by [@suvamneog](https://github.com/suvamneog). The grid UI took small
 inspiration from [this post](https://x.com/sarvagya_kul/status/2100980770206879849).
-
-Scores are a sort order, not a verdict — a 4/10 is still worth a glance.
 
 MIT
