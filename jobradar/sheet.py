@@ -1,5 +1,5 @@
 """Copy a job into your Google Sheet tracker when you mark it "applied",
-"Sheet: draft" or "Sheet: Sapna to apply" - those three statuses only.
+"Add to sheet draft" or "Add to sheet Sapna" - those three statuses only.
 
 The sheet side is a small Apps Script web app (docs/sheet-sync.gs) pasted into
 the sheet itself, so no Google Cloud project or key file is needed. Two lines

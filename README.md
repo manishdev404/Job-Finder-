@@ -16,8 +16,8 @@ new ones every 2 hours.
   capped in code, so they don't crowd out the jobs you can actually get.
 - **Emails new openings**, newest first, and never sends the same job twice.
 - **Tracks your applications**, with an optional copy in
-  [Google Sheets](docs/sheet-sync.gs) and Supabase. "Sheet: draft" and
-  "Sheet: Sapna to apply" save a job to the sheet to apply to later; Applied
+  [Google Sheets](docs/sheet-sync.gs) and Supabase. "Add to sheet draft" and
+  "Add to sheet Sapna" save a job to the sheet to apply to later; Applied
   moves the same row on.
 - **Uses an AI agent** (LangGraph + Playwright) only on careers pages the
   crawler can't read.

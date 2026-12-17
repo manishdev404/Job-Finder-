@@ -2,15 +2,18 @@ import type { DateBy } from "./types";
 
 // Words the pages show for the server's codes.
 
-// Application statuses, in pipeline order (the filters and dropdowns follow it).
-// The two "Sheet:" ones and Applied also go into the Google Sheet tracker.
+// Application statuses, in the order the filters and dropdowns show them: the
+// ones picked most first (the two "Add to sheet", Applied, Expired, Over exp),
+// then the rest in pipeline order. The two "Add to sheet" and Applied also go
+// into the Google Sheet tracker.
 export const STATUS_LABEL: Record<string, string> = {
-  not_applied: "Not applied", sheet_draft: "Sheet: draft", sheet_sapna: "Sheet: Sapna to apply",
-  in_process: "In process",
+  sheet_draft: "Add to sheet draft", sheet_sapna: "Add to sheet Sapna",
+  applied: "Applied", expired: "Expired", over_exp: "Over exp",
+  not_applied: "Not applied", in_process: "In process",
   referral_asked: "Asked for referral", referral_got: "Got referral",
-  applied: "Applied", contacted: "Contacted", assessment: "Assessment",
+  contacted: "Contacted", assessment: "Assessment",
   interview: "Interview", offer: "Offer", rejected: "Rejected",
-  expired: "Expired", withdrawn: "Withdrawn", over_exp: "Over exp",
+  withdrawn: "Withdrawn",
 };
 
 // Statuses the old AI apply engine left on some jobs. They are no longer

@@ -1,6 +1,6 @@
 /**
- * Job Radar -> Google Sheet. When you mark a job "applied", "Sheet: draft" or
- * "Sheet: Sapna to apply" in Job Radar, this adds it to your tracker tab with
+ * Job Radar -> Google Sheet. When you mark a job "Applied", "Add to sheet draft"
+ * or "Add to sheet Sapna" in Job Radar, this adds it to your tracker tab with
  * that status - or, when the link is already there, moves that row to it.
  *
  * Setup (once): in the sheet, Extensions > Apps Script, paste this whole file

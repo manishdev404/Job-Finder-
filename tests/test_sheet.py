@@ -1,4 +1,4 @@
-"""Marking a job "applied", "Sheet: draft" or "Sheet: Sapna to apply" also
+"""Marking a job "applied", "Add to sheet draft" or "Add to sheet Sapna" also
 sends it to the Google Sheet - those three only, once per move; the save
 never fails because the sheet did. The row reads like the ones typed by hand:
 role with the posting's ID, remark with the fit. The sheet script's own row
