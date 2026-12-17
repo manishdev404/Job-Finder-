@@ -75,6 +75,7 @@ export type SyncStatus = {
   error?: string;
   at?: number;
   pending?: { companies: number; jobs: number };
+  online?: number;        // statuses set on the online copy, waiting to come into jobradar.db
 };
 
 export type SyncResult = Record<string, { pushed: number; deleted: number } | number>;

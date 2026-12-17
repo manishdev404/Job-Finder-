@@ -74,23 +74,35 @@ function DateRange({ locked }: { locked: boolean }) {
 
 // Copy to Supabase (the online copy). Scans push jobs by themselves; these
 // push whatever is still waiting: new companies, or changes a failed push left.
+// Sync job status brings in the statuses set on the online copy (Applied, Add
+// to sheet draft, Add to sheet Sapna). It is a jobs sync, which takes them in
+// first, then pushes, so the online page shows them from jobradar.db after.
+type SyncWhat = "companies" | "jobs" | "status";
+
 function SyncButtons({ scanning }: { scanning: boolean }) {
   const [st, setSt] = useState<SyncStatus | null>(null);
-  const [busy, setBusy] = useState<"" | "companies" | "jobs">("");
+  const [busy, setBusy] = useState<"" | SyncWhat>("");
   const [note, setNote] = useState("");
 
   const refresh = () => api.getSyncStatus().then(setSt).catch(() => {});
   useEffect(() => { refresh(); }, [scanning]);     // again when a scan ends
 
-  const run = async (what: "companies" | "jobs") => {
+  const run = async (what: SyncWhat) => {
     setBusy(what);
     setNote("");
     try {
-      const { synced } = await api.runSync(what);
-      const n = Object.values(synced).reduce<number>((a, v) =>
-        a + (typeof v === "number" ? v : v.pushed + v.deleted), 0);
-      setNote(n ? `${n} rows sent to Supabase` : "Supabase was already up to date");
-      if (what === "jobs") loadState();
+      const { synced } = await api.runSync(what === "companies" ? "companies" : "jobs");
+      // "online": how many statuses set online it took in; the rest are rows sent
+      const taken = typeof synced.online === "number" ? synced.online : 0;
+      const sent = Object.entries(synced).reduce<number>((a, [k, v]) =>
+        k === "online" ? a : a + (typeof v === "number" ? v : v.pushed + v.deleted), 0);
+      const parts = [
+        taken ? `${taken} job status${taken > 1 ? "es" : ""} from the online copy now here`
+          : what === "status" ? "no new job status waiting online" : "",
+        sent ? `${sent} rows sent to Supabase` : what === "status" ? "" : "Supabase was already up to date",
+      ];
+      setNote(parts.filter(Boolean).join(" · "));
+      if (what !== "companies") loadState();         // the jobs again, with their statuses
     } catch (e) {
       setNote(`sync failed: ${(e as Error).message}`);
     } finally {
@@ -100,15 +112,20 @@ function SyncButtons({ scanning }: { scanning: boolean }) {
   };
 
   const waiting = (n?: number) => (n ? ` (${n})` : "");
+  const off = !!busy || st?.running;
   return (
     <span className="syncbtns">
-      <button className="navbtn" disabled={!!busy || st?.running} onClick={() => run("companies")}
+      <button className="navbtn" disabled={off} onClick={() => run("companies")}
               title="Send new and changed companies to Supabase">
         {busy === "companies" ? "Syncing…" : `Sync companies${waiting(st?.pending?.companies)}`}
       </button>
-      <button className="navbtn" disabled={!!busy || st?.running} onClick={() => run("jobs")}
+      <button className="navbtn" disabled={off} onClick={() => run("jobs")}
               title="Send new and changed jobs and your application history to Supabase. Scans do this by themselves.">
         {busy === "jobs" ? "Syncing…" : `Sync jobs${waiting(st?.pending?.jobs)}`}
+      </button>
+      <button className="navbtn" disabled={off} onClick={() => run("status")}
+              title="Bring the statuses you set on the online copy (Applied, Add to sheet draft, Add to sheet Sapna) into Job Radar here. A status you changed here after it stays.">
+        {busy === "status" ? "Syncing…" : `Sync job status${waiting(st?.online)}`}
       </button>
       <span className={note.startsWith("sync failed") || (!note && st?.error) ? "sr-status bad" : "sr-status"}>
         {note || (st?.error ? `last sync failed: ${st.error}` : "")}

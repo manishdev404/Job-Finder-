@@ -154,7 +154,8 @@ def _upsert(table: str, rows: list[dict], key: tuple[str, ...]) -> None:
 
 
 def _pg_value(v: str) -> str:
-    # PostgREST filter value: double quotes keep commas and dots literal
+    # A value in an in.(...) list: double quotes keep commas and dots literal.
+    # Not for a plain eq., which takes the quotes as part of the value.
     return quote('"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"', safe="")
 
 
@@ -167,7 +168,7 @@ def _delete(table: str, key: tuple[str, ...], keys: list[str]) -> None:
     for k in keys:                       # composite keys: few, one call each
         parts = k.split("|")
         _call("DELETE", table + "?" + "&".join(
-            f"{col}=eq.{_pg_value(v)}" for col, v in zip(key, parts)))
+            f"{col}=eq.{quote(v, safe='')}" for col, v in zip(key, parts)))
 
 
 # --- change tracking -------------------------------------------------------------

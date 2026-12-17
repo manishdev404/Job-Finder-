@@ -183,13 +183,18 @@ def delete_application(app_id: int):
 
 @app.get("/api/sync")
 def sync_status():
-    """Whether Supabase is set up, the last sync, and how many rows wait."""
+    """Whether Supabase is set up, the last sync, how many rows wait to go,
+    and how many statuses set online wait to come in (the Sync statuses button)."""
     out = cloud.status()
     if out["enabled"]:
         s = store()
         out["pending"] = {g: sum(len(r) + len(d) for r, d, _ in
                                  (cloud.pending(s, t) for t in cloud.GROUPS[g]))
                           for g in cloud.GROUPS}
+        try:
+            out["online"] = len(cloud.online_changes())
+        except cloud.CloudError:
+            pass                         # Supabase unreachable: the button shows no count
     return out
 
 
