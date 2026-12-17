@@ -1,18 +1,21 @@
 "use client";
 import { STATUS_LABEL, statusLabel } from "@/lib/labels";
 
-// Every application status, in pipeline order. A job still carrying a status
-// that is no longer offered (from the old AI apply engine) shows it as well.
-export function StatusSelect({ value, onChange, disabled, name }: {
+// Every application status, in pipeline order - or only those in `only` (the
+// online copy: the three it can set). A current status not in the list still
+// shows, and cannot be picked again.
+export function StatusSelect({ value, onChange, disabled, name, only }: {
   value?: string; onChange?: (status: string) => void; disabled?: boolean; name?: string;
+  only?: string[];
 }) {
   const current = value || "not_applied";
+  const offered = Object.entries(STATUS_LABEL).filter(([v]) => !only || only.includes(v));
   return (
     <select className="stsel" name={name} value={onChange ? current : undefined}
             defaultValue={onChange ? undefined : value} disabled={disabled}
             onChange={onChange ? (e) => onChange(e.target.value) : undefined}>
-      {!(current in STATUS_LABEL) && <option value={current} disabled>{statusLabel(current)}</option>}
-      {Object.entries(STATUS_LABEL).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+      {!offered.some(([v]) => v === current) && <option value={current} disabled>{statusLabel(current)}</option>}
+      {offered.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
     </select>
   );
 }

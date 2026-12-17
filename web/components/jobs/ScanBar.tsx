@@ -24,8 +24,9 @@ export function ScanRow({ onDone }: { onDone: () => void }) {
       <div className="scanrow">
         <DateRange locked={false} />
         <span className="sr-status">
-          Online copy, read-only{mode.syncedAt ? ` · last synced from the laptop ${clock(mode.syncedAt)}` : ""}
-          {" "}· scanning and status changes happen in Job Radar on the laptop
+          Online copy{mode.syncedAt ? ` · last synced from the laptop ${clock(mode.syncedAt)}` : ""}
+          {" "}· here a job can be set to Applied or added to the sheet; scanning and every other
+          change happen in Job Radar on the laptop
         </span>
       </div>
     );

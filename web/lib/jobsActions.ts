@@ -133,7 +133,9 @@ export async function saveStatus(job: Job, status: string): Promise<void> {
   try {
     const done = await withRetry(() => api.setJobStatus(job.id, status));
     patchJob(job.id, { app_status: status });
-    noteStatus(job.id, done.sheet ? `saved to history · ${done.sheet}` : "saved to history");
+    // online, the laptop takes the change into Job Radar at its next sync
+    const saved = act().mode.cloud ? "saved online, the laptop takes it at its next sync" : "saved to history";
+    noteStatus(job.id, done.sheet ? `${saved} · ${done.sheet}` : saved);
   } catch (e) {
     // the dropdown stays at the saved status
     noteStatus(job.id, `not saved: ${(e as Error).message}`);

@@ -3,8 +3,9 @@
 // same /api/* calls the Python server answers locally, in the same shapes.
 //
 // The service key never leaves the server: route handlers in app/api/ call
-// this, the browser only calls /api/*. Writes are refused: the laptop is the
-// only writer, so a change made online could never reach jobradar.db.
+// this, the browser only calls /api/*. The laptop writes every table here; the
+// one write made online is a status change (online.ts), into status_changes,
+// which the laptop takes into jobradar.db at its next sync. The rest is refused.
 // Vercel sets VERCEL=1; JOBRADAR_DATA=supabase forces it anywhere else.
 export const isCloud = () =>
   process.env.JOBRADAR_DATA === "supabase" ||
@@ -59,6 +60,23 @@ export async function selectAll<T>(table: string, query: string, page = 1000): P
   }
 }
 
+// Add one row (the online copy writes only status_changes).
+export async function insert(table: string, row: Record<string, unknown>): Promise<void> {
+  const { url } = settings();
+  const r = await fetch(`${url}/rest/v1/${table}`, {
+    method: "POST",
+    headers: headers({ "Content-Type": "application/json", Prefer: "return=minimal" }),
+    body: JSON.stringify(row),
+    cache: "no-store",
+  });
+  if (!r.ok) {
+    const text = await r.text();
+    const hint = r.status === 404 || text.includes("does not exist")
+      ? " - run supabase/schema.sql in the Supabase SQL Editor" : "";
+    throw new Error(`Supabase ${table}: ${r.status} ${text.slice(0, 200)}${hint}`);
+  }
+}
+
 export async function count(table: string, query = ""): Promise<number> {
   const r = await get(`${table}?select=id${query ? `&${query}` : ""}&limit=1`,
     { Prefer: "count=exact" });
@@ -77,7 +95,13 @@ export async function meta<T>(key: string): Promise<T | null> {
 export const quoted = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
 export const READ_ONLY =
-  "This is the online copy: changes are made in Job Radar on the laptop, then synced here.";
+  "This is the online copy: only Applied, Add to sheet draft and Add to sheet Sapna can be set " +
+  "here. Other changes are made in Job Radar on the laptop, then synced here.";
+
+// A refusal with its HTTP status (403, 404...), for failed() to answer with.
+export class Refused extends Error {
+  constructor(message: string, readonly status = 403) { super(message); }
+}
 
 export function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -88,5 +112,5 @@ export function refuse(): Response {
 }
 
 export function failed(e: unknown): Response {
-  return json({ detail: (e as Error).message || "Supabase error" }, 502);
+  return json({ detail: (e as Error).message || "Supabase error" }, e instanceof Refused ? e.status : 502);
 }

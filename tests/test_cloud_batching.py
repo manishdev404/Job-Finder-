@@ -33,6 +33,7 @@ assert list(cloud._chunks([], 10)) == []
 sent = []
 cloud._upsert = lambda table, rows, key: sent.append((table, len(rows)))
 cloud._delete = lambda table, key, keys: sent.append((f"delete {table}", len(keys)))
+cloud._get = lambda path: []                  # no status changes made online
 cloud.enabled = lambda: True
 cloud.meta_values = lambda root, cfg, store: {"state": {"crawls": [1], "synced_at": 1},
                                               "profile": {"name": "M"}, "skills": {"top": ["Python"]}}

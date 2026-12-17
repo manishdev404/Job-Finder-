@@ -1,8 +1,9 @@
 -- Job Radar tables in Supabase. Run once: Supabase dashboard -> SQL Editor ->
 -- paste this file -> Run. Running it again is harmless.
 --
--- The laptop (Python, jobradar/cloud.py) is the only writer: it pushes the
--- rows of its local jobradar.db here. The Next.js app on Vercel only reads.
+-- The laptop (Python, jobradar/cloud.py) is the only writer of the tables it
+-- pushes from its local jobradar.db. The Next.js app on Vercel reads them, and
+-- writes only status_changes: a status set online, which the laptop takes in.
 -- Both use the service_role key, from the server side only, so Row Level
 -- Security is on with no policies: the public anon key can read nothing.
 -- Columns mirror jobradar/store.py; times are Unix seconds, as there.
@@ -92,8 +93,23 @@ create table if not exists meta (
     updated_at timestamptz not null default now()
 );
 
+-- A status set on the online copy: only the three that go to the Google
+-- Sheet. The laptop takes each into jobradar.db at its next sync and stamps
+-- taken_at; until then the online page shows it over the synced status.
+create table if not exists status_changes (
+    id        bigint generated always as identity primary key,
+    job_id    text,                          -- set on a job (jobs page)
+    app_id    bigint,                        -- or on a History row: the laptop's id
+    status    text not null check (status in ('applied', 'sheet_draft', 'sheet_sapna')),
+    at        double precision not null,     -- when it was set
+    taken_at  double precision,              -- when the laptop took it
+    check (job_id is not null or app_id is not null)
+);
+create index if not exists status_changes_open on status_changes (taken_at);
+
 alter table companies          enable row level security;
 alter table jobs               enable row level security;
 alter table applications       enable row level security;
 alter table application_events enable row level security;
 alter table meta               enable row level security;
+alter table status_changes     enable row level security;

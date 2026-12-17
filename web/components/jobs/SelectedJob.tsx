@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { StatusSelect } from "@/components/StatusSelect";
 import { saveStatus } from "@/lib/jobsActions";
 import { addedLabel, dayLabel, postedLabel, splitSkills } from "@/lib/format";
-import { TYPE_LABEL, WORK_LABEL } from "@/lib/labels";
+import { ONLINE_STATUSES, TYPE_LABEL, WORK_LABEL } from "@/lib/labels";
 import { jobById, useJobs } from "@/lib/store";
 
 // The clicked tile: what the posting says, and its status.
@@ -11,7 +11,7 @@ export function SelectedJob() {
   const job = useJobs((s) => jobById(s.jobs, s.selectedId));
   const statusNote = useJobs((s) => s.statusNote);
   const skills = useJobs((s) => s.skills);
-  const cloud = useJobs((s) => s.mode.cloud);      // online copy: read-only
+  const cloud = useJobs((s) => s.mode.cloud);      // online copy: three statuses only
   // your resume's skills, lower-cased, to mark a job's skills you have
   const yours = useMemo(() => new Set((skills?.skills || []).map((k) => k.name.toLowerCase())), [skills]);
 
@@ -40,7 +40,8 @@ export function SelectedJob() {
       {nice.length > 0 && <SkillRow label="Nice to have" names={nice} must={false} yours={yours} />}
       {job.reason && <div className="sj-reason">{job.reason}</div>}
       <div className="sj-actions">
-        <StatusSelect value={job.app_status || "not_applied"} disabled={busy || cloud}
+        <StatusSelect value={job.app_status || "not_applied"} disabled={busy}
+                      only={cloud ? ONLINE_STATUSES : undefined}
                       onChange={(status) => saveStatus(job, status)} />
         {job.url && <a className="sj-open" href={job.url} target="_blank" rel="noopener">Open posting ↗</a>}
         <span className="sj-saved">{note ? note.text : ""}</span>

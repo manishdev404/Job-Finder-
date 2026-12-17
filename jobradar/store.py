@@ -457,12 +457,13 @@ class Store:
                         status: str = "applied", applied_at: float | None = None,
                         notes: str = "", job_id: str | None = None,
                         source: str = "manual", location: str = "",
-                        experience: str = "", skills: str = "") -> int:
+                        experience: str = "", skills: str = "", at: float | None = None) -> int:
+        """at: when it happened, when that was not now (a status set online)."""
         if status not in STATUSES:
             raise ValueError(f"unknown status '{status}' (one of: {', '.join(STATUSES)})")
         if job_id is None:
             job_id = self._match_job(company, title, url)
-        now = time.time()
+        now = at if at is not None else time.time()
         if applied_at is None and status not in PRE_APPLY:
             applied_at = now
         cur = self.db.execute(
@@ -481,14 +482,14 @@ class Store:
         return cur.lastrowid
 
     def update_application(self, app_id: int, status: str | None = None,
-                           notes: str | None = None) -> None:
+                           notes: str | None = None, at: float | None = None) -> None:
         if status is not None and status not in STATUSES:
             raise ValueError(f"unknown status '{status}'")
         row = self.db.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
         if row is None:
             raise KeyError(app_id)
         new_status = status if status is not None else row["status"]
-        now = time.time()
+        now = at if at is not None else time.time()
         # The first move past "not applied" is the application date.
         applied_at = row["applied_at"]
         if applied_at is None and new_status not in PRE_APPLY:
@@ -506,13 +507,14 @@ class Store:
                                 "WHERE id = ?", (now, app_id))
         self.db.commit()
 
-    def set_job_status(self, job_id: str, status: str, notes: str | None = None) -> int:
+    def set_job_status(self, job_id: str, status: str, notes: str | None = None,
+                       at: float | None = None) -> int:
         """The UI's dropdown: record a status for a tracked posting, creating
         its history row on first use with the posting's details snapshotted -
         the posting itself may close and vanish from the board later."""
         existing = self.application_for(job_id)
         if existing is not None:
-            self.update_application(existing["id"], status=status, notes=notes)
+            self.update_application(existing["id"], status=status, notes=notes, at=at)
             return existing["id"]
         job = self.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if job is None:
@@ -525,6 +527,7 @@ class Store:
             experience=job["experience"] or experience_label(job["title"],
                                                              job["description"] or ""),
             skills=", ".join(job_skills(job["title"], job["description"] or "")),
+            at=at,
         )
 
     def descriptions(self, ids: list[str]) -> dict[str, str]:

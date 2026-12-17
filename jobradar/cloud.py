@@ -1,9 +1,14 @@
 """Copy the laptop's data to Supabase, so the web app on Vercel can show it.
 
-The laptop stays the only writer: jobradar.db is the working copy, and this
-module pushes its companies, jobs and application history to the Supabase
-tables in supabase/schema.sql, plus a few page facts (company list, crawls,
-resume profile and skills) as `meta` rows.
+The laptop stays the only writer of these tables: jobradar.db is the working
+copy, and this module pushes its companies, jobs and application history to
+the Supabase tables in supabase/schema.sql, plus a few page facts (company
+list, crawls, resume profile and skills) as `meta` rows.
+
+The one thing the online copy writes: a status set there (Applied, Add to
+sheet draft, Add to sheet Sapna) goes into the `status_changes` table. Each
+sync of the jobs takes those into jobradar.db first (take_online), then
+pushes as usual, so the application rows online carry them from then on.
 
 Only rows that changed since their last successful push are sent: the hash of
 every pushed row is kept in the local `cloud_pushed` table. A push that fails
@@ -128,6 +133,21 @@ def _call(method: str, path: str, body=None, prefer: str = "") -> None:
                          f"{r.text[:200]}{hint}")
 
 
+def _get(path: str):
+    """Rows of a GET; None when the table is not there (schema.sql not run
+    since it was added)."""
+    url, _ = settings()
+    try:
+        r = requests.get(f"{url}/rest/v1/{path}", headers=_headers(), timeout=60)
+    except requests.RequestException as e:
+        raise CloudError(f"Supabase unreachable: {type(e).__name__}") from e
+    if r.status_code == 404 or (r.status_code >= 400 and "does not exist" in r.text):
+        return None
+    if r.status_code >= 300:
+        raise CloudError(f"Supabase GET {path.split('?')[0]}: {r.status_code} {r.text[:200]}")
+    return r.json()
+
+
 def _upsert(table: str, rows: list[dict], key: tuple[str, ...]) -> None:
     _call("POST", f"{table}?on_conflict={','.join(key)}", rows,
           prefer="resolution=merge-duplicates,return=minimal")
@@ -218,6 +238,57 @@ def push_table(store, table: str) -> dict:
     return {"pushed": len(rows), "deleted": len(gone)}
 
 
+# --- status changes made online ---------------------------------------------------
+
+def online_changes() -> list[dict]:
+    """Status changes made on the online copy and not taken yet, oldest first."""
+    rows = _get("status_changes?select=id,job_id,app_id,status,at&taken_at=is.null&order=at,id")
+    return rows or []
+
+
+def take_online(store, changes: list[dict]) -> int:
+    """Put the online status changes into jobradar.db, each dated when it was
+    made. One is passed over when its job's status has changed here since
+    (the newer one wins), when it is already so, or when the job or
+    application is gone. Taking one twice changes nothing. Returns how many
+    changed something."""
+    from .sheet import STATUS_TEXT          # the three statuses the online copy may set
+    taken = 0
+    for c in changes:
+        status, at = c.get("status"), float(c.get("at") or 0)
+        if status not in STATUS_TEXT or not at:
+            continue
+        if c.get("app_id") is not None:
+            row = store.db.execute("SELECT * FROM applications WHERE id = ?",
+                                   (int(c["app_id"]),)).fetchone()
+        else:
+            row = store.application_for(c["job_id"]) if c.get("job_id") else None
+        if row is not None:
+            # the last status move here; a note typed since does not count
+            last = store.db.execute("SELECT MAX(at) FROM application_events WHERE app_id = ?",
+                                    (row["id"],)).fetchone()[0] or 0
+            if row["status"] == status or last >= at:
+                continue
+            store.update_application(row["id"], status, at=at)
+        elif c.get("job_id"):
+            try:
+                store.set_job_status(c["job_id"], status, at=at)
+            except KeyError:                 # the job is no longer in jobradar.db
+                continue
+        else:
+            continue
+        taken += 1
+    return taken
+
+
+def _mark_taken(ids: list[int]) -> None:
+    now = time.time()
+    for i in range(0, len(ids), 100):
+        part = ",".join(str(int(x)) for x in ids[i:i + 100])
+        _call("PATCH", f"status_changes?id=in.({part})", {"taken_at": now},
+              prefer="return=minimal")
+
+
 # --- page facts -------------------------------------------------------------------
 
 def meta_values(root: Path, cfg: dict, store) -> dict[str, object]:
@@ -232,6 +303,10 @@ def meta_values(root: Path, cfg: dict, store) -> dict[str, object]:
             "listed": len(listed),
             "threshold": cfg.get("llm", {}).get("min_score", 6),
             "scoring": cfg.get("llm", {}).get("provider", "none") not in ("none", None, ""),
+            # your skills, for the remark the online copy writes in the Google
+            # Sheet (sheet.py entry: "JS+React+Node")
+            "my_skills": list((cfg.get("skills") or {}).get("top") or [])
+            + list((cfg.get("skills") or {}).get("good") or []),
             "synced_at": time.time(),
         },
     }
@@ -287,7 +362,9 @@ def milestone(done: int, total: int, every: int) -> int:
 
 def sync(root: Path, cfg: dict, store, groups=("companies", "jobs"), full: bool = False,
          meta: bool = True) -> dict:
-    """Push every pending row of the groups named, then the page facts.
+    """Push every pending row of the groups named, then the page facts. With
+    the jobs, the status changes made online come into jobradar.db first, and
+    are marked taken once the push that carries them went through.
     full: forget what was pushed and send everything again (after the Supabase
     tables were emptied or recreated). meta=False: rows only - a scan's
     milestones leave the page facts for its end. Raises CloudError on failure."""
@@ -299,11 +376,16 @@ def sync(root: Path, cfg: dict, store, groups=("companies", "jobs"), full: bool 
         try:
             _ensure_table(store)
             result: dict = {}
+            online = online_changes() if "jobs" in groups else []
+            if online:
+                result["online"] = take_online(store, online)
             for g in groups:
                 for table in GROUPS[g]:
                     if full:
                         store.db.execute("DELETE FROM cloud_pushed WHERE tbl = ?", (table,))
                     result[table] = push_table(store, table)
+            if online:
+                _mark_taken([c["id"] for c in online])
             if full:
                 store.db.execute("DELETE FROM cloud_pushed WHERE tbl = 'meta'")
             if meta:

@@ -34,12 +34,18 @@ or when `npm run dev` starts.
 
 ## Online copy: Supabase + Vercel
 
-The laptop stays the only writer. Every scan copies its jobs to Supabase; the
+The laptop writes the data. Every scan copies its jobs to Supabase; the
 **Sync companies** / **Sync jobs** buttons next to Scan (and `./start.sh sync`)
-send whatever is still waiting. On Vercel this same app reads those tables,
-read-only: no Scan, no status changes.
+send whatever is still waiting. On Vercel this same app reads those tables:
+no Scan, no notes, and a status can only be set to **Applied**, **Add to sheet
+draft** or **Add to sheet Sapna**. Such a status goes to the Google Sheet at
+once, and into Supabase's `status_changes`; the laptop takes it into
+jobradar.db at its next sync of the jobs (a scan, the timer, Sync jobs, any
+change on the laptop's page). Until then the online page shows it over the
+synced status. A status changed on the laptop after it was set online wins.
 
-1. **Supabase tables, once:** Supabase -> SQL Editor -> paste
+1. **Supabase tables, once** (and again after `schema.sql` changes - it only
+   adds what is missing): Supabase -> SQL Editor -> paste
    `supabase/schema.sql` -> Run.
 2. **Laptop:** in the repo root `.env` set `SUPABASE_URL` and
    `SUPABASE_SECRET_KEY`, restart `./start.sh`, then `./start.sh sync` for the
@@ -52,11 +58,15 @@ read-only: no Scan, no status changes.
    | `SUPABASE_URL`        | `https://<project>.supabase.co`                |
    | `SUPABASE_SECRET_KEY` | the `sb_secret_...` key (server-side only)     |
    | `JOBRADAR_PIN`        | a PIN (e.g. 4 digits) the online page asks for |
+   | `JOBRADAR_SHEET_URL`  | the sheet script's Web app URL, as in `.env`   |
+   | `JOBRADAR_SHEET_TOKEN`| the sheet script's token, as in `.env`         |
 
    Vercel sets `VERCEL=1`, which switches the app to Supabase. Anywhere else,
    `JOBRADAR_DATA=supabase` does the same.
 
 `lib/server/` reads Supabase; the route files in `app/api/` answer from it.
+`lib/server/online.ts` takes the three statuses; `sheet.ts` builds their Google
+Sheet row as `jobradar/sheet.py` does (`tests/online_check.js` holds them to it).
 Locally `next.config.ts` forwards `/api/*` to the Python server ahead of them.
 `proxy.ts` sends every visitor to the PIN screen (`/unlock`) when `JOBRADAR_PIN` is set.
 

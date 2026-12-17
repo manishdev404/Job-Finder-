@@ -5,7 +5,7 @@ import { StatusSelect } from "@/components/StatusSelect";
 import { Stat, TopBar } from "@/components/TopBar";
 import * as api from "@/lib/api";
 import { fmtDate } from "@/lib/format";
-import { APPLIED, LEGACY_STATUS_LABEL, STATUS_LABEL, statusLabel } from "@/lib/labels";
+import { APPLIED, LEGACY_STATUS_LABEL, ONLINE_STATUSES, STATUS_LABEL, statusLabel } from "@/lib/labels";
 import type { Application } from "@/lib/types";
 
 // Every application: set its status, add a note, add one by hand, export.
@@ -13,7 +13,7 @@ export default function HistoryPage() {
   const [apps, setApps] = useState<Application[] | null>(null);
   const [filter, setFilter] = useState("");     // status pill; "" = all
   const [q, setQ] = useState("");
-  const [readOnly, setReadOnly] = useState(false);   // the online copy: edits happen on the laptop
+  const [readOnly, setReadOnly] = useState(false);   // the online copy: three statuses, no other edits
 
   const load = useCallback(async () => {
     try {
@@ -79,7 +79,8 @@ export default function HistoryPage() {
           </table>
         </div>
         {readOnly
-          ? <p className="sr-status">Online copy, read-only: change statuses and notes in Job Radar on the laptop.</p>
+          ? <p className="sr-status">Online copy: a status can be set to Applied, Add to sheet draft or Add to sheet
+              Sapna here. Notes, other statuses and new rows are changed in Job Radar on the laptop.</p>
           : <AddForm reload={load} />}
       </div>
     </>
@@ -135,7 +136,7 @@ function Row({ a, reload, readOnly }: { a: Application; reload: () => Promise<vo
       </td>
       <td className="num">{a.experience || "—"}</td>
       <td className="sub">{a.skills || "—"}</td>
-      <td><StatusSelect value={a.status} onChange={setStatus} disabled={readOnly} /></td>
+      <td><StatusSelect value={a.status} onChange={setStatus} only={readOnly ? ONLINE_STATUSES : undefined} /></td>
       <td className="num">{a.score !== null && a.score !== undefined ? `${a.score}/10` : "—"}</td>
       <td>
         <input className="notes" value={notes} placeholder={readOnly ? "" : "add a note"} readOnly={readOnly}

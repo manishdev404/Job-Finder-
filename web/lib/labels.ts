@@ -25,6 +25,10 @@ export const LEGACY_STATUS_LABEL: Record<string, string> = {
 
 export const statusLabel = (st: string) => STATUS_LABEL[st] || LEGACY_STATUS_LABEL[st] || st;
 
+// The statuses the online copy (Vercel) can set: the three that go to the
+// Google Sheet. The laptop takes them into jobradar.db at its next sync.
+export const ONLINE_STATUSES = ["sheet_draft", "sheet_sapna", "applied"];
+
 // Counted as "applied": anything past the decision to apply.
 // (ai_applied: an old AI apply - it was sent, so it counts too)
 export const APPLIED = new Set(["referral_got", "applied", "ai_applied", "contacted", "assessment",

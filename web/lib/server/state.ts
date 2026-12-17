@@ -1,5 +1,7 @@
 // /api/state from Supabase: the same answer jobradar/web/server.py gives.
 import { count, meta, selectAll } from "./cloud";
+import { pendingChanges } from "./online";
+import { statusNow } from "./pending";
 import type { Crawl, Job } from "../types";
 
 type StateMeta = {
@@ -35,20 +37,21 @@ function mosaic(jobs: Job[], limit: number): Job[] {
 }
 
 export async function cloudState() {
-  const [rows, apps, m, inDb, closed] = await Promise.all([
+  const [rows, apps, m, inDb, closed, changes] = await Promise.all([
     selectAll<Job>("jobs", `select=${JOB_COLS}&closed_at=is.null`),
-    selectAll<{ job_id: string | null; status: string; updated_at: number }>(
-      "applications", "select=job_id,status,updated_at&job_id=not.is.null"),
+    selectAll<{ id: number; job_id: string | null; status: string; updated_at: number }>(
+      "applications", "select=id,job_id,status,updated_at&job_id=not.is.null"),
     meta<StateMeta>("state"),
     count("companies"),
     count("jobs", "closed_at=not.is.null"),
+    pendingChanges(),
   ]);
 
-  // Each job's latest application status, as the SQL subquery does locally.
-  const latest = new Map<string, { status: string; at: number }>();
+  // Each job's latest application, as the SQL subquery does locally.
+  const latest = new Map<string, (typeof apps)[number]>();
   for (const a of apps) {
     const had = latest.get(a.job_id!);
-    if (!had || a.updated_at > had.at) latest.set(a.job_id!, { status: a.status, at: a.updated_at });
+    if (!had || a.updated_at > had.updated_at) latest.set(a.job_id!, a);
   }
   // ORDER BY score + role_bonus DESC NULLS LAST, role_rank, company, title
   const rank = (j: Job) => (j.score === null ? null : j.score + (j.role_bonus ?? 0));
@@ -58,7 +61,8 @@ export async function cloudState() {
     return (a.role_rank ?? 0) - (b.role_rank ?? 0) || a.company.localeCompare(b.company) ||
       a.title.localeCompare(b.title);
   });
-  for (const j of rows) j.app_status = latest.get(j.id)?.status ?? null;
+  // its status: a newer one set online (not taken by the laptop yet), else the synced one
+  for (const j of rows) j.app_status = statusNow(changes, latest.get(j.id) ?? null, j.id);
 
   const jobs = mosaic(rows, 4000);
   const scored = jobs.filter((j) => j.score !== null);
