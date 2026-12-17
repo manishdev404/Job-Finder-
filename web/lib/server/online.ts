@@ -4,7 +4,7 @@
 // jobradar.db at its next sync (jobradar/cloud.py take_online) - and sent to
 // the Google Sheet at once, so the sheet does not wait for the laptop.
 import { ONLINE_STATUSES } from "../labels";
-import { insert, meta, quoted, Refused, selectAll } from "./cloud";
+import { insert, meta, Refused, selectAll } from "./cloud";
 import { type Change, statusNow } from "./pending";
 import { entry, record, type SheetApp, type SheetJob } from "./sheet";
 
@@ -48,10 +48,13 @@ export async function setOnline(to: { jobId?: string; appId?: number; status: st
   }
   let job: JobRow | null = null;
   if (jobId) {
-    [job] = await selectAll<JobRow>("jobs", `select=${JOB_COLS}&id=eq.${encodeURIComponent(quoted(jobId))}`);
+    // eq. takes the value as is: double quotes would be part of it (they only
+    // group values inside in.(...) and or=(...)), and then nothing matches.
+    const id = encodeURIComponent(jobId);
+    [job] = await selectAll<JobRow>("jobs", `select=${JOB_COLS}&id=eq.${id}`);
     if (!app) {
       // the job's application, the newest when there are several
-      const apps = await selectAll<AppRow>("applications", `select=*&job_id=eq.${encodeURIComponent(quoted(jobId))}`);
+      const apps = await selectAll<AppRow>("applications", `select=*&job_id=eq.${id}`);
       app = apps.sort((a, b) => b.updated_at - a.updated_at)[0] ?? null;
     }
   }

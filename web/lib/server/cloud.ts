@@ -91,7 +91,8 @@ export async function meta<T>(key: string): Promise<T | null> {
 }
 
 // A PostgREST filter value in double quotes, so commas, dots and brackets in
-// what you typed stay literal.
+// what you typed stay literal - inside in.(...), or=(...) and and=(...) only.
+// A plain eq. takes the quotes as part of the value and matches nothing.
 export const quoted = (v: string) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
 export const READ_ONLY =
