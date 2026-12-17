@@ -4,11 +4,13 @@
 // whether a scan is running), what you picked (filters, the selected job), and
 // this tab's live scan. Components change state only through the actions below.
 import { create } from "zustand";
-import { hasScore, postedAt } from "./format";
-import type { Crawl, Job, Profile, ScanEvent, SkillsResponse, StateResponse, Stats } from "./types";
+import { dateOf, hasScore } from "./format";
+import type { Crawl, DateBy, Job, Profile, ScanEvent, SkillsResponse, StateResponse, Stats } from "./types";
 
 export type Filters = {
-  q: string; days: number; min: number; company: string; newOnly: boolean; status: string; role: string;
+  q: string; min: number; company: string; status: string; role: string;
+  // one date range at a time: `days` back (0 = any time) on the date `by` names
+  days: number; by: DateBy;
 };
 
 export type ScanState = {
@@ -45,7 +47,7 @@ type JobsState = {
   stats: Stats | null;
   crawls: Crawl[];
   scoringOn: boolean;
-  server: { scanning: boolean; days: number; started: number };
+  server: { scanning: boolean; days: number; by: DateBy; started: number };
   // where this page runs: the laptop (with Supabase set up or not) or online
   mode: { cloud: boolean; sync: boolean; syncedAt: number | null };
   profile: Profile | null;
@@ -176,12 +178,12 @@ export const useJobs = create<JobsState>()((set) => ({
   stats: null,
   crawls: [],
   scoringOn: true,
-  server: { scanning: false, days: 0, started: 0 },
+  server: { scanning: false, days: 0, by: "posted", started: 0 },
   mode: { cloud: false, sync: false, syncedAt: null },
   profile: null,
   skills: null,
 
-  filters: { q: "", days: 0, min: 0, company: "", newOnly: false, status: "", role: "" },
+  filters: { q: "", days: 0, by: "posted", min: 0, company: "", status: "", role: "" },
   searchIds: null,
   selectedId: null,
   statusNote: null,
@@ -189,7 +191,8 @@ export const useJobs = create<JobsState>()((set) => ({
   scan: SCAN_IDLE,
 
   loaded: (d) => set((s) => {
-    const server = { scanning: !!d.scanning, days: d.scan_days || 0, started: d.scan_started || 0 };
+    const server = { scanning: !!d.scanning, days: d.scan_days || 0,
+                     by: (d.scan_by === "added" ? "added" : "posted") as DateBy, started: d.scan_started || 0 };
     // a scan running elsewhere finished since the last look
     const finished = s.server.scanning && !server.scanning && !s.scan.watching;
     return {
@@ -200,7 +203,8 @@ export const useJobs = create<JobsState>()((set) => ({
       server,
       mode: { cloud: !!d.cloud, sync: !!d.sync, syncedAt: d.synced_at ?? null },
       // a scan started elsewhere locks the range to the one it was started with
-      filters: server.scanning && !s.scan.watching ? { ...s.filters, days: server.days } : s.filters,
+      filters: server.scanning && !s.scan.watching
+        ? { ...s.filters, days: server.days, by: server.by } : s.filters,
       scan: finished ? { ...s.scan, done: true, fill: 100 } : s.scan,
     };
   }),
@@ -222,7 +226,6 @@ export const useJobs = create<JobsState>()((set) => ({
 
 // --- derived state: pure functions of the state ------------------------------
 
-const WEEK = 7 * 24 * 3600;
 const now = () => Date.now() / 1000;
 
 export const isLocked = (s: Pick<JobsState, "scan" | "server">) => s.scan.watching || s.server.scanning;
@@ -236,11 +239,10 @@ export function statusMatches(job: Job, want: string): boolean {
 }
 
 function matches(job: Job, f: Filters, searchIds: Set<string> | null): boolean {
-  // posting age first: everything else only looks at jobs inside the range
-  if (f.days && now() - postedAt(job) > f.days * 86400) return false;
+  // the date range first: everything else only looks at jobs inside it
+  if (f.days && now() - dateOf(job, f.by) > f.days * 86400) return false;
   if (f.company && job.company !== f.company) return false;
   if (f.min && (!hasScore(job) || (job.score as number) < f.min)) return false;
-  if (f.newOnly && (!job.first_seen || now() - job.first_seen > WEEK)) return false;
   if (f.q && searchIds && !searchIds.has(job.id)) return false;
   if (!statusMatches(job, f.status)) return false;
   if (f.role && job.role !== f.role) return false;
@@ -266,8 +268,8 @@ export function visibleJobs(jobs: Job[], filters: Filters, searchIds: Set<string
   return groups.flat().filter((j) => matches(j, filters, searchIds));
 }
 
-// Any filter narrowing the grid - the posting-date range included.
-export const isFiltered = (f: Filters) => !!(f.q || f.days || f.min || f.company || f.newOnly || f.status || f.role);
+// Any filter narrowing the grid - the date range included.
+export const isFiltered = (f: Filters) => !!(f.q || f.days || f.min || f.company || f.status || f.role);
 
 export const jobById = (jobs: Job[], id: string | null) => (id ? jobs.find((j) => j.id === id) || null : null);
 

@@ -2,7 +2,7 @@
 // server (through the /api rewrite in next.config.ts); when the data moves to
 // Firebase, these functions change and the pages do not.
 import type {
-  Application, Profile, SkillsResponse, StateResponse, SyncResult, SyncStatus,
+  Application, DateBy, Profile, SkillsResponse, StateResponse, SyncResult, SyncStatus,
 } from "./types";
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -31,10 +31,10 @@ export const setJobStatus = (jobId: string, status: string) =>
     `/api/jobs/${encodeURIComponent(jobId)}/status`, "POST", { status });
 
 // The live scan: a Server-Sent Events stream.
-export function openScan(days: number): EventSource {
+export function openScan(days: number, by: DateBy): EventSource {
   // smart: every careers page, companies with India tech jobs first;
-  // days: only jobs posted in that range are scored
-  return new EventSource(`/api/scan?limit=3000&smart=true&days=${days}`);
+  // days, by: only jobs posted (or added) in that range are scored
+  return new EventSource(`/api/scan?limit=3000&smart=true&days=${days}&by=${by}`);
 }
 
 // A scan already running (after a reload, from another tab, the timer's scan):

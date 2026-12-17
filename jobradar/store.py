@@ -220,6 +220,14 @@ class Store:
         # through a referral.
         for table in ("applications", "application_events"):
             self.db.execute(f"UPDATE {table} SET status = 'referral_got' WHERE status = 'referral'")
+        # Every job has two dates: posted_at, when the job site says it went
+        # up, and first_seen, when Job Radar saved it. A job whose site gives
+        # no date counts as posted the day it was found (upsert). Jobs saved
+        # before this rule take their added date as posting date - once, so a
+        # real date read later is never overwritten.
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            self.db.execute("UPDATE jobs SET posted_at = first_seen")
+            self.db.execute("PRAGMA user_version = 1")
 
     # -- ingest -------------------------------------------------------------
     def upsert(self, jobs: list[dict]) -> list[dict]:
@@ -230,10 +238,14 @@ class Store:
         for j in jobs:
             row = self.db.execute("SELECT id FROM jobs WHERE id = ?", (j["id"],)).fetchone()
             if row:
+                # a row saved without a posting date (before the rule) gets its added date
                 self.db.execute(
-                    "UPDATE jobs SET last_seen = ?, closed_at = NULL WHERE id = ?", (now, j["id"])
+                    "UPDATE jobs SET last_seen = ?, closed_at = NULL, "
+                    "posted_at = COALESCE(posted_at, first_seen) WHERE id = ?", (now, j["id"])
                 )
             else:
+                # no date from the job site: it counts as posted the day it was found
+                j["posted_at"] = j.get("posted_at") or now
                 self.db.execute(
                     """INSERT INTO jobs (id, company, title, url, location, source,
                                          posted_at, first_seen, last_seen, domain, description,
@@ -529,9 +541,11 @@ class Store:
         self.db.commit()
 
     def save_facts(self, job: dict, commit: bool = True) -> None:
-        """A re-read posting's text, date and facts (recheck)."""
+        """A re-read posting's text, date and facts (recheck). A posting that
+        names no date keeps the one saved."""
         sets = ", ".join(f"{c} = ?" for c in FACT_COLUMNS)
-        self.db.execute(f"UPDATE jobs SET description = ?, posted_at = ?, {sets} WHERE id = ?",
+        self.db.execute(f"UPDATE jobs SET description = ?, posted_at = COALESCE(?, posted_at), {sets} "
+                        "WHERE id = ?",
                         ((job.get("description") or "")[:20000], job.get("posted_at"), *_facts(job),
                          job["id"]))
         if commit:

@@ -2,7 +2,7 @@
 import { useMemo } from "react";
 import { StatusSelect } from "@/components/StatusSelect";
 import { saveStatus } from "@/lib/jobsActions";
-import { dayLabel, postedLabel, splitSkills } from "@/lib/format";
+import { addedLabel, dayLabel, postedLabel, splitSkills } from "@/lib/format";
 import { TYPE_LABEL, WORK_LABEL } from "@/lib/labels";
 import { jobById, useJobs } from "@/lib/store";
 
@@ -18,7 +18,7 @@ export function SelectedJob() {
   if (!job) return <div className="seljob"><div className="muted">click a tile to see the job and set its status</div></div>;
 
   const meta = [job.company, job.location, job.score !== null && job.score !== undefined
-    ? `${job.score}/10` : "not scored yet", postedLabel(job)].filter(Boolean).join(" · ");
+    ? `${job.score}/10` : "not scored yet", postedLabel(job), addedLabel(job)].filter(Boolean).join(" · ");
   // What the posting states as data: work mode, type, pay, dates.
   const facts = [WORK_LABEL[job.work_mode || ""], TYPE_LABEL[job.employment_type || ""], job.salary,
     job.closes_at ? `applications close ${dayLabel(job.closes_at)}` : "",

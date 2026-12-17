@@ -82,6 +82,7 @@ export async function cloudState() {
     },
     scanning: false,
     scan_days: 0,
+    scan_by: "posted",
     scan_started: 0,
     scoring: m?.scoring ?? false,
     cloud: true,                     // the page hides Scan and editing

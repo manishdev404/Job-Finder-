@@ -418,6 +418,7 @@ def state():
         },
         "scanning": _state["scanning"],
         "scan_days": _state.get("days", 0),
+        "scan_by": _state.get("by", "posted"),
         "scan_started": _state.get("started", 0),
         "scoring": c.get("llm", {}).get("provider", "none") not in ("none", None, ""),
         "sync": cloud.enabled(),     # Supabase set up: the page shows Sync buttons
@@ -450,12 +451,17 @@ def _mosaic(jobs: list[dict], limit: int) -> list[dict]:
     return out
 
 
-def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = False):
+def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = False,
+                 by: str = "posted"):
     """Generator of SSE events. Fetching and scoring run side by side: one
     thread fetches every company and saves the jobs a group at a time, a
     second scores whatever has been saved, so neither waits on the other.
-    days: only jobs posted in the last `days` days are scored (the page's
-    "posted" filter); every job is still saved, so none looks closed."""
+    days: only jobs dated in the last `days` days are scored (the page's date
+    filter); every job is still saved, so none looks closed. by: which date -
+    "posted" (when the job site says it went up) or "added" (when Job Radar
+    saved it)."""
+    by = "added" if by == "added" else "posted"
+    date_col = "first_seen" if by == "added" else "posted_at"
     c = cfg()
     started = time.time()
     q: queue.Queue = queue.Queue()
@@ -493,7 +499,7 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
                 rows = [r for r in s.unscored(limit) if r["id"] not in tried]
                 if days:
                     since = time.time() - days * 86400
-                    rows = [r for r in rows if (r["posted_at"] or 0) >= since]
+                    rows = [r for r in rows if (r[date_col] or 0) >= since]
                 if not rows:
                     if last:
                         return
@@ -586,7 +592,8 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
                     all_jobs.extend(jobs)
                     emit("fetch", company="discovery", count=len(jobs), error="")
 
-                kept = select_jobs(all_jobs, c, s, days, report=report)
+                # a new job is added now, so only a posting-date range drops any
+                kept = select_jobs(all_jobs, c, s, days if by == "posted" else 0, report=report)
                 for j in kept:
                     desc[j["id"]] = j["description"]
                 new = s.upsert(kept)
@@ -671,6 +678,7 @@ def _scan_events(limit: int, full: bool = False, days: int = 0, smart: bool = Fa
             _state["scanning"] = True
             _state["started"] = started
             _state["days"] = days        # the page's time range, locked until done
+            _state["by"] = by
             _progress.clear()
             _progress.update(started=started, days=days, read=0, new_jobs=0, last={})
     if busy:
@@ -735,9 +743,10 @@ def search(q: str = "", limit: int = 4000):
 
 
 @app.get("/api/scan")
-def scan(limit: int = 120, full: bool = False, days: int = 0, smart: bool = False):
+def scan(limit: int = 120, full: bool = False, days: int = 0, smart: bool = False,
+         by: str = "posted"):
     return StreamingResponse(
-        _scan_events(limit, full, days, smart),
+        _scan_events(limit, full, days, smart, by),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

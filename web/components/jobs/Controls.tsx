@@ -61,10 +61,6 @@ export function Controls() {
           {Object.entries(STATUS_LABEL).filter(([st]) => st !== "not_applied")
             .map(([st, label]) => <option key={st} value={st}>{label}</option>)}
         </select>
-        <label className="chk">
-          <input type="checkbox" checked={filters.newOnly}
-                 onChange={(e) => setFilter("newOnly", e.target.checked)} /> new this week
-        </label>
         <Link className="navbtn" href="/history">Job apply history</Link>
       </div>
     </div>

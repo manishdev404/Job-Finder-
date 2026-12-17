@@ -1,4 +1,4 @@
-import type { Job } from "./types";
+import type { DateBy, Job } from "./types";
 
 // Tile tint: score 0-10 -> s1..s5; not scored -> none.
 export function bucket(score: number | null | undefined): string {
@@ -40,15 +40,27 @@ export function ago(ts?: number | null): string {
   return `${Math.round(s / 3600)}h`;
 }
 
-// When the job went up, by the job site. No date known: 0, so a time range
-// never lets it in on "first seen" - a 9-month-old repost is not new.
-export const postedAt = (job: Job): number => job.posted_at || 0;
+// When the job went up, by the job site. A job the site gives no date for
+// counts as posted the day Job Radar found it (store.py saves it so), and
+// first_seen stands in for any row saved before that rule reached it.
+export const postedAt = (job: Job): number => job.posted_at || job.first_seen || 0;
+// When Job Radar found the job and saved it.
+export const addedAt = (job: Job): number => job.first_seen || 0;
+export const dateOf = (job: Job, by: DateBy): number => (by === "added" ? addedAt(job) : postedAt(job));
+
+function daysAgo(t: number): string {
+  const days = Math.floor((Date.now() / 1000 - t) / 86400);
+  return days < 1 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`;
+}
 
 export function postedLabel(job: Job): string {
   const t = postedAt(job);
-  if (!t) return "posting date unknown";
-  const days = Math.floor((Date.now() / 1000 - t) / 86400);
-  return `posted ${days < 1 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`}`;
+  return t ? `posted ${daysAgo(t)}` : "posting date unknown";
+}
+
+export function addedLabel(job: Job): string {
+  const t = addedAt(job);
+  return t ? `added ${daysAgo(t)}` : "";
 }
 
 export function splitSkills(v: string | string[] | null | undefined): string[] {

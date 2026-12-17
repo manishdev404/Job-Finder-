@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
 import * as api from "@/lib/api";
-import { chooseDays, loadState, startScan } from "@/lib/jobsActions";
+import { chooseBy, chooseDays, loadState, startScan } from "@/lib/jobsActions";
 import { clock } from "@/lib/format";
 import type { SyncStatus } from "@/lib/types";
-import { POSTED_RANGES } from "@/lib/labels";
+import { DATE_BY, POSTED_RANGES } from "@/lib/labels";
 import { isLocked, useJobs } from "@/lib/store";
 
 // One time range for both: the jobs shown, and what a Scan scores. Locked
@@ -13,6 +13,7 @@ export function ScanRow({ onDone }: { onDone: () => void }) {
   const scan = useJobs((s) => s.scan);
   const server = useJobs((s) => s.server);
   const days = useJobs((s) => s.filters.days);
+  const by = useJobs((s) => s.filters.by);
   const mode = useJobs((s) => s.mode);
   const locked = isLocked({ scan, server });
   const range = POSTED_RANGES.find(([d]) => d === days)?.[1] || "";
@@ -21,10 +22,7 @@ export function ScanRow({ onDone }: { onDone: () => void }) {
   if (mode.cloud) {
     return (
       <div className="scanrow">
-        <label htmlFor="posted" className="sr-label">Jobs posted in</label>
-        <select id="posted" className="sel" value={days} onChange={(e) => chooseDays(Number(e.target.value))}>
-          {POSTED_RANGES.map(([d, label]) => <option key={d} value={d}>{label}</option>)}
-        </select>
+        <DateRange locked={false} />
         <span className="sr-status">
           Online copy, read-only{mode.syncedAt ? ` · last synced from the laptop ${clock(mode.syncedAt)}` : ""}
           {" "}· scanning and status changes happen in Job Radar on the laptop
@@ -35,22 +33,41 @@ export function ScanRow({ onDone }: { onDone: () => void }) {
 
   return (
     <div className="scanrow">
-      <label htmlFor="posted" className="sr-label">Jobs posted in</label>
-      <select id="posted" className="sel" value={days} disabled={locked}
-              onChange={(e) => chooseDays(Number(e.target.value))}
-              title="When the job site says the job was posted. Jobs with no known date show only with 'any time'. Checked before every other filter, and a Scan scores only these.">
-        {POSTED_RANGES.map(([d, label]) => <option key={d} value={d}>{label}</option>)}
-      </select>
+      <DateRange locked={locked} />
       <button className="scanbtn" disabled={locked} onClick={() => startScan(onDone)}>
         {scan.watching && scan.batch ? `Scanning ${scan.batch.index}/${scan.batch.count}…`
           : locked ? "Scanning…" : "Scan"}
       </button>
       <span className="sr-status" aria-live="polite">
-        {locked && <>Scanning jobs posted in <b>{range}</b>
+        {locked && <>Scanning jobs {by} in <b>{range}</b>
           {started ? ` · started ${clock(started)}` : ""} · the range unlocks when the scan is done</>}
       </span>
       {mode.sync && <SyncButtons scanning={locked} />}
     </div>
+  );
+}
+
+// "Jobs [posted | added] in [range]": one date range at a time, on the date
+// the switch names. Checked before every other filter, and a Scan scores only
+// the jobs inside it.
+function DateRange({ locked }: { locked: boolean }) {
+  const days = useJobs((s) => s.filters.days);
+  const by = useJobs((s) => s.filters.by);
+  return (
+    <>
+      <span className="sr-label">Jobs</span>
+      <span className="seg" role="group" aria-label="Which date the range looks at">
+        {DATE_BY.map(([b, label, title]) => (
+          <button key={b} type="button" className={by === b ? "on" : ""} aria-pressed={by === b}
+                  disabled={locked} title={title} onClick={() => chooseBy(b)}>{label}</button>
+        ))}
+      </span>
+      <label htmlFor="posted" className="sr-label">in</label>
+      <select id="posted" className="sel" value={days} disabled={locked}
+              onChange={(e) => chooseDays(Number(e.target.value))}>
+        {POSTED_RANGES.map(([d, label]) => <option key={d} value={d}>{label}</option>)}
+      </select>
+    </>
   );
 }
 

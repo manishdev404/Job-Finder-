@@ -51,6 +51,10 @@ export type Crawl = {
   source: string;
 };
 
+// Which date a time range looks at: when the job site says the job was
+// posted, or when Job Radar found and saved it.
+export type DateBy = "posted" | "added";
+
 export type StateResponse = {
   jobs: Job[];
   stats: Stats;
@@ -58,6 +62,7 @@ export type StateResponse = {
   scoring?: boolean;
   scanning?: boolean;
   scan_days?: number;
+  scan_by?: DateBy;
   scan_started?: number;
   sync?: boolean;              // laptop: Supabase is set up, show the Sync buttons
   cloud?: boolean;             // online copy (Vercel): read-only, no Scan

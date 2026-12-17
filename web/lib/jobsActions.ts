@@ -2,7 +2,7 @@
 import * as api from "./api";
 import { POSTED_RANGES } from "./labels";
 import { useJobs } from "./store";
-import type { Job } from "./types";
+import type { DateBy, Job } from "./types";
 
 const act = () => useJobs.getState();
 
@@ -34,17 +34,28 @@ export async function loadSkills(): Promise<void> {
   try { act().setSkills(await api.getSkills()); } catch { /* panel stays as is */ }
 }
 
-// The "Jobs posted in" range is kept in this browser across reloads.
+// The date range is kept in this browser across reloads: which date (posted
+// or added) and how far back.
 const DAYS_KEY = "jr-posted";
+const BY_KEY = "jr-date-by";
 export function restoreDays(): void {
   let days = 0;
-  try { days = Number(localStorage.getItem(DAYS_KEY) || 0); } catch { /* not kept */ }
+  let by: DateBy = "posted";
+  try {
+    days = Number(localStorage.getItem(DAYS_KEY) || 0);
+    if (localStorage.getItem(BY_KEY) === "added") by = "added";
+  } catch { /* not kept */ }
   if (!POSTED_RANGES.some(([d]) => d === days)) days = 0;
   act().setFilter("days", days);
+  act().setFilter("by", by);
 }
 export function chooseDays(days: number): void {
   try { localStorage.setItem(DAYS_KEY, String(days)); } catch { /* not kept */ }
   act().setFilter("days", days);
+}
+export function chooseBy(by: DateBy): void {
+  try { localStorage.setItem(BY_KEY, by); } catch { /* not kept */ }
+  act().setFilter("by", by);
 }
 
 // Ids matching the text query, resolved server-side so descriptions are
@@ -65,7 +76,8 @@ export async function runSearch(raw: string): Promise<void> {
 // One click walks every company, a batch at a time; the stream reports progress.
 export function startScan(onDone: () => void): void {
   act().scanStarted();
-  listen(api.openScan(act().filters.days), onDone);
+  const { days, by } = act().filters;
+  listen(api.openScan(days, by), onDone);
 }
 
 // One handler for this tab's own scan and for one it joined. retry: how long

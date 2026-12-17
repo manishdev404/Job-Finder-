@@ -1,3 +1,5 @@
+import type { DateBy } from "./types";
+
 // Words the pages show for the server's codes.
 
 // Application statuses, in pipeline order (the filters and dropdowns follow it).
@@ -47,6 +49,13 @@ export const CHECKS: [string, string][] = [
   ["domain", "field you've worked in"],
   ["recency", "experience is current"],
   ["reach", "realistic to land"],
+];
+
+// Which date the "Jobs ... in" range looks at; one at a time.
+export const DATE_BY: [DateBy, string, string][] = [
+  ["posted", "posted", "When the job site says the job was posted. A job the site gives no date for " +
+    "counts as posted the day Job Radar found it."],
+  ["added", "added", "When Job Radar found the job and saved it."],
 ];
 
 // "Jobs posted in" choices, in days (0 = any time).
