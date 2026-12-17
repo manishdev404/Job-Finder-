@@ -71,6 +71,6 @@ export const DATE_BY: [DateBy, string, string][] = [
 
 // "Jobs posted in" choices, in days (0 = any time).
 export const POSTED_RANGES: [number, string][] = [
-  [0, "any time"], [1, "the last 24 hours"], [3, "the last 3 days"], [7, "the last 7 days"],
-  [15, "the last 15 days"], [30, "the last 30 days"],
+  [0, "any time"], [1, "the last 24 hours"], [2, "the last 48 hours"], [3, "the last 3 days"],
+  [7, "the last 7 days"], [15, "the last 15 days"], [30, "the last 30 days"],
 ];
