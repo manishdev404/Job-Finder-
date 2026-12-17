@@ -128,16 +128,19 @@ CREATE INDEX IF NOT EXISTS idx_app_events ON application_events(app_id);
 
 # Pipeline order. 'not_applied' records a decision (or a reset) without an
 # application, so it is the one status that leaves a job in scoring, digests
-# and alerts.
-STATUSES = ("not_applied", "queued", "applying", "needs_you", "failed", "in_process",
-            "referral_asked", "referral_got", "applied", "ai_applied", "contacted", "assessment",
-            "interview", "offer", "rejected", "expired", "withdrawn", "over_exp")
+# and alerts. 'sheet_draft' and 'sheet_sapna' put the job in the Google Sheet
+# tracker to apply to later - as a draft, or for Sapna to apply (sheet.py).
+STATUSES = ("not_applied", "sheet_draft", "sheet_sapna", "queued", "applying", "needs_you",
+            "failed", "in_process", "referral_asked", "referral_got", "applied", "ai_applied",
+            "contacted", "assessment", "interview", "offer", "rejected", "expired", "withdrawn",
+            "over_exp")
 
-# The AI apply engine's own stages, a referral asked for but not yet given,
-# and a job set aside as asking for more experience. None of them is an application yet, so none of them sets applied_at -
-# that waits for the submit.
-PRE_APPLY = ("not_applied", "queued", "applying", "needs_you", "failed", "referral_asked",
-             "over_exp")
+# The AI apply engine's own stages, a job saved to the sheet to apply to
+# later, a referral asked for but not yet given, and a job set aside as asking
+# for more experience. None of them is an application yet, so none of them
+# sets applied_at - that waits for the submit.
+PRE_APPLY = ("not_applied", "sheet_draft", "sheet_sapna", "queued", "applying", "needs_you",
+             "failed", "referral_asked", "over_exp")
 # What the apply queue holds, the job being worked on first.
 QUEUE = ("applying", "needs_you", "queued")
 

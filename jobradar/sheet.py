@@ -1,4 +1,5 @@
-"""Copy each job you mark "applied" into your Google Sheet tracker.
+"""Copy a job into your Google Sheet tracker when you mark it "applied",
+"Sheet: draft" or "Sheet: Sapna to apply" - those three statuses only.
 
 The sheet side is a small Apps Script web app (docs/sheet-sync.gs) pasted into
 the sheet itself, so no Google Cloud project or key file is needed. Two lines
@@ -8,7 +9,9 @@ in .env turn it on:
     JOBRADAR_SHEET_TOKEN=<the TOKEN written in the script>
 
 The script writes to one tab only (TAB_ID in the script). A job already in
-that tab (same link) has its row updated instead of getting a second row.
+that tab (same link) has its row's status changed instead of getting a second
+row: a draft can become Sapna's, either can become applied - but a row that
+has moved past them (applied, referral, rejected...) is never set back to one.
 
 A row looks like the ones typed by hand:
     Job role  "Software Engineer  ID: R0138600"   (when the posting has an ID)
@@ -33,6 +36,18 @@ def _settings() -> tuple[str, str]:
 
 def enabled() -> bool:
     return all(_settings())
+
+
+# Job Radar status -> the tab's "Current Status" text, as its dropdown spells
+# it. Only these three statuses go to the sheet.
+STATUS_TEXT = {
+    "sheet_draft": "H Draft",
+    "sheet_sapna": "Sapna need to apply",
+    "applied": "B Application Submitted",
+}
+# What a draft may replace in a row already there: no status, or the other
+# draft. Anything else is further along and stays.
+_DRAFTS = ("", STATUS_TEXT["sheet_draft"], STATUS_TEXT["sheet_sapna"])
 
 
 # --- what goes in the row --------------------------------------------------
@@ -115,8 +130,10 @@ def _ats(job: dict) -> str:
 
 def entry(app: dict, job: dict | None, my_skills: list[str]) -> dict:
     """The sheet row for an application, from the posting it came from when
-    Job Radar still has it."""
+    Job Radar still has it. Its status is the application's (applied when
+    it has none)."""
     job = job or {}
+    status = app.get("status") or "applied"
     ref = job_ref(app.get("url") or job.get("url", ""), job.get("description", ""))
     title = app.get("title") or ""
     if ref and ref not in title:
@@ -126,16 +143,21 @@ def entry(app: dict, job: dict | None, my_skills: list[str]) -> dict:
     if app.get("notes"):
         remark.append(app["notes"])
     when = app.get("applied_at")
-    return {
+    row = {
         "company": app.get("company") or "",
         "title": title,
         "role": app.get("title") or "",     # without the ID: finds a row typed by hand
         "ref": ref,                         # finds the posting under another link
         "url": app.get("url") or "",
+        "status": STATUS_TEXT[status],
         "notes": " | ".join(x for x in remark if x),
-        # Local date, so a job applied to at 00:45 IST is dated that day.
+        # Local date, so a job applied to at 00:45 IST is dated that day. A
+        # draft has none: the sheet dates it the day it is saved.
         "date": dt.date.fromtimestamp(when).isoformat() if when else "",
     }
+    if status != "applied":
+        row["over"] = list(_DRAFTS)
+    return row
 
 
 # --- sending ---------------------------------------------------------------
@@ -159,19 +181,44 @@ def _post(payload: dict) -> dict:
     return out
 
 
-def record_applied(row: dict) -> str:
-    """Add (or update) the row in the sheet. Returns what was done, for the
-    UI: "added to Google Sheet", ... - never raises, since the application is
-    already saved in Job Radar either way."""
+# The script version that knows drafts (it answers with it). One before it
+# writes every row as applied, so a draft is not sent to it.
+_VERSION = 2
+_script_ok = False
+
+
+def _script_knows_drafts() -> bool:
+    global _script_ok
+    if not _script_ok:            # asked once a run, until the answer is yes
+        _script_ok = _post({"ping": True}).get("version", 1) >= _VERSION
+    return _script_ok
+
+
+def record(row: dict) -> str:
+    """Add the row to the sheet, or move the job's row there to the row's
+    status. Returns what was done, for the UI: "added to Google Sheet as
+    H Draft", ... - never raises, since the status is already saved in Job
+    Radar either way."""
     if not enabled():
         return ""
     try:
+        if "over" in row and not _script_knows_drafts():
+            return ("Google Sheet not updated: its script is the old one, which would file "
+                    "this as applied - paste docs/sheet-sync.gs into it and deploy a new version")
         out = _post(row)
     except Exception as e:      # network, timeout, script error: report, don't fail the save
         return f"Google Sheet not updated: {e}"
-    return {"added": "added to Google Sheet",
-            "updated": "updated in Google Sheet",
-            "already": "already in Google Sheet"}.get(out.get("action"), "sent to Google Sheet")
+    now, was = row.get("status", ""), (out.get("was") or "").strip()
+    action = out.get("action")
+    if action == "added":
+        return f"added to Google Sheet as {now}"
+    if action == "updated":
+        return f"Google Sheet: {was} → {now}" if was and was != now else "updated in Google Sheet"
+    if action == "already":
+        return f"already in Google Sheet as {now}"
+    if action == "kept":
+        return f"Google Sheet kept at {was}, not moved back to {now}"
+    return "sent to Google Sheet"
 
 
 if __name__ == "__main__":
@@ -179,3 +226,6 @@ if __name__ == "__main__":
         raise SystemExit("Set JOBRADAR_SHEET_URL and JOBRADAR_SHEET_TOKEN in .env first.")
     out = _post({"ping": True})
     print(f"Connected: tab '{out.get('tab')}' has {out.get('rows')} rows.")
+    if out.get("version", 1) < _VERSION:
+        print("The script is the old one: drafts are not sent until docs/sheet-sync.gs is "
+              "pasted into it and deployed as a new version.")

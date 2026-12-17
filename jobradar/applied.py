@@ -29,7 +29,10 @@ _STATUS_RULES = (
     (r"ask\w*\W+(for\W+)?(an?\W+)?re+f+e?r+a?l|re+f+e?r+a?l\W+ask", "referral_asked"),
     (r"re+f+e?r+a?l|\breff?\b", "referral_got"),
     (r"in (the )?process|in progress", "in_process"),
-    (r"draft|not applied|to apply|need to apply|saved", "not_applied"),
+    # the statuses Job Radar itself writes to the sheet (sheet.py STATUS_TEXT)
+    (r"sapna", "sheet_sapna"),
+    (r"draft", "sheet_draft"),
+    (r"not applied|to apply|need to apply|saved", "not_applied"),
     (r"submit|applied|apply", "applied"),
 )
 

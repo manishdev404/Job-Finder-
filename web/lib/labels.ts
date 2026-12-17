@@ -3,8 +3,10 @@ import type { DateBy } from "./types";
 // Words the pages show for the server's codes.
 
 // Application statuses, in pipeline order (the filters and dropdowns follow it).
+// The two "Sheet:" ones and Applied also go into the Google Sheet tracker.
 export const STATUS_LABEL: Record<string, string> = {
-  not_applied: "Not applied", in_process: "In process",
+  not_applied: "Not applied", sheet_draft: "Sheet: draft", sheet_sapna: "Sheet: Sapna to apply",
+  in_process: "In process",
   referral_asked: "Asked for referral", referral_got: "Got referral",
   applied: "Applied", contacted: "Contacted", assessment: "Assessment",
   interview: "Interview", offer: "Offer", rejected: "Rejected",
@@ -33,6 +35,8 @@ export const TYPE_LABEL: Record<string, string> = {
 
 // Dot colours on the tiles, grouped the way globals.css colours them.
 export const STATUS_DOTS: [string, string[]][] = [
+  ["var(--st-draft)", ["sheet_draft"]],
+  ["var(--st-sapna)", ["sheet_sapna"]],
   ["var(--st-app)", ["contacted"]],
   ["var(--st-proc)", ["in_process"]],
   ["var(--st-ref-ask)", ["referral_asked"]],

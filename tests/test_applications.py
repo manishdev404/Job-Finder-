@@ -163,7 +163,8 @@ for raw, want in [("A Refrral", "referral_got"), ("Asked for referral", "referra
                   ("Overqualified / too senior", "over_exp"), ("B Application Submitted", "applied"),
                   ("C JOb exppired", "expired"), ("D Rejected", "rejected"),
                   ("First round Rejetct", "rejected"), ("First technical round", "interview"),
-                  ("H Draft", "not_applied"), ("E Message send", "contacted"), ("", "applied")]:
+                  ("H Draft", "sheet_draft"), ("Sapna need to apply", "sheet_sapna"),
+                  ("Need to apply", "not_applied"), ("E Message send", "contacted"), ("", "applied")]:
     assert map_status(raw) == want, (raw, map_status(raw), want)
 
 print("application history, experience gate, freshness tests PASS")

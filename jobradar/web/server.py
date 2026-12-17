@@ -104,15 +104,17 @@ def statuses():
 
 
 def _to_sheet(s: Store, app_id: int, was: str | None) -> str:
-    """A move to "applied" also goes into the Google Sheet tracker (sheet.py).
-    Returns what happened there, "" when nothing was sent."""
+    """A move to "applied", "sheet_draft" or "sheet_sapna" also goes into the
+    Google Sheet tracker (sheet.py): a new row, or the job's row there moved
+    to that status. Returns what happened there, "" when nothing was sent."""
     row = s.db.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
-    if row is None or row["status"] != "applied" or was == "applied" or not sheet.enabled():
+    if (row is None or row["status"] not in sheet.STATUS_TEXT or row["status"] == was
+            or not sheet.enabled()):
         return ""
     job = s.db.execute("SELECT * FROM jobs WHERE id = ?", (row["job_id"],)).fetchone()
     skills = cfg().get("skills") or {}
     mine = list(skills.get("top") or []) + list(skills.get("good") or [])
-    return sheet.record_applied(sheet.entry(dict(row), dict(job) if job else None, mine))
+    return sheet.record(sheet.entry(dict(row), dict(job) if job else None, mine))
 
 
 @app.post("/api/jobs/{job_id}/status")

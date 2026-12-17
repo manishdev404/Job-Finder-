@@ -249,12 +249,13 @@ function matches(job: Job, f: Filters, searchIds: Set<string> | null): boolean {
   return true;
 }
 
-// Grid order: jobs still to act on first; then, toward the bottom: asked for
-// referral, in process (and the stages after it), got referral, applied, AI
-// applied, expired, withdrawn, rejected, over experience. The server's order
-// (best first, mixed across companies) is kept inside each group.
+// Grid order: jobs still to act on first; then, toward the bottom: saved to the
+// sheet (draft, Sapna's) and asked for referral, in process (and the stages
+// after it), got referral, applied, AI applied, expired, withdrawn, rejected,
+// over experience. The server's order (best first, mixed across companies) is
+// kept inside each group.
 const GRID_GROUP: Record<string, number> = {
-  referral_asked: 1,
+  sheet_draft: 1, sheet_sapna: 1, referral_asked: 1,
   in_process: 2, contacted: 2, assessment: 2, interview: 2, offer: 2,
   referral_got: 3, applied: 4, ai_applied: 4, expired: 6, withdrawn: 7, rejected: 8,
   over_exp: 9,                          // ai_applied: an old AI apply, sorted with applied

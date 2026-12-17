@@ -1,7 +1,7 @@
 /**
- * Job Radar -> Google Sheet. When you mark a job "applied" in Job Radar,
- * this adds it to your tracker tab (or updates its row if the link is
- * already there).
+ * Job Radar -> Google Sheet. When you mark a job "applied", "Sheet: draft" or
+ * "Sheet: Sapna to apply" in Job Radar, this adds it to your tracker tab with
+ * that status - or, when the link is already there, moves that row to it.
  *
  * Setup (once): in the sheet, Extensions > Apps Script, paste this whole file
  * over the code there, set TOKEN to the JOBRADAR_SHEET_TOKEN in .env, Save,
@@ -12,12 +12,16 @@
  * Version: New version > Deploy (the URL stays the same).
  *
  * Columns (row 1 is the header): A Company Name, B Job role, C Current Status,
- * D Job Link, E Applied Date, F Remark.
+ * D Job Link, E Applied Date, F Remark. Job Radar sends the status text as the
+ * column's dropdown spells it (sheet.py STATUS_TEXT): "Sapna need to apply"
+ * must be one of the dropdown's options.
  */
 const TOKEN = 'PUT-THE-TOKEN-FROM-.env-HERE';
 const TAB_ID = 2043997289;                  // only this tab: the #gid= in the sheet's link
-const APPLIED = 'B Application Submitted';  // the status text the tab already uses
+const APPLIED = 'B Application Submitted';  // the status when Job Radar names none (an older one)
 const TIME_ZONE = 'Asia/Kolkata';           // "today" when Job Radar sends no date
+const VERSION = 2;                          // 2: writes the status it is sent. Job Radar
+                                            // sends a draft only to 2 or later.
 
 function doPost(e) {
   try {
@@ -31,7 +35,7 @@ function save(job) {
   if (job.token !== TOKEN) return { ok: false, error: 'wrong token' };
   const sheet = SpreadsheetApp.getActive().getSheets().find((s) => s.getSheetId() === TAB_ID);
   if (!sheet) return { ok: false, error: 'tab ' + TAB_ID + ' not found' };
-  if (job.ping) return { ok: true, tab: sheet.getName(), rows: sheet.getLastRow() };
+  if (job.ping) return { ok: true, version: VERSION, tab: sheet.getName(), rows: sheet.getLastRow() };
 
   // "2026-11-16": typed into the cell like this, Sheets reads it as that date
   // whatever the sheet's locale, with no time-zone shift.
@@ -43,51 +47,68 @@ function save(job) {
   try {
     const last = sheet.getLastRow();
     const rows = last > 1 ? sheet.getRange(2, 1, last - 1, 6).getDisplayValues() : [];
-    const link = norm(job.url);
-    const role = job.role || job.title;           // the title without " ID: ..."
-    const name = norm(job.company) + '|' + norm(role);
-    // The same posting under another link ("/en-US/jobs/job/X_R0138600" vs
-    // "/jobs/job/Bangalore/X_R0138600"): its job ID is in both.
-    const ref = String(job.ref || '').toLowerCase();
-    for (let i = 0; i < rows.length; i++) {
-      const theirs = norm(rows[i][3]);
-      const same = link ? theirs === link || (ref.length >= 5 && theirs.includes(ref))
-                        : norm(rows[i][0]) + '|' + norm(rows[i][1]) === name;
-      if (!same) continue;
-      // Already listed (a referral, a draft, typed by hand...). What you typed
-      // stays: only the status moves to applied, a blank remark gets Job
-      // Radar's, and a role that is just the title gets the job ID added.
-      const r = i + 2;
-      const done = [];
-      if (rows[i][2].trim() !== APPLIED) {
-        sheet.getRange(r, 3).setValue(APPLIED);
-        sheet.getRange(r, 5).setValue(day);
-        done.push('status');
-      }
-      if (!rows[i][5].trim() && job.notes) {
-        sheet.getRange(r, 6).setValue(job.notes);
-        done.push('remark');
-      }
-      if (job.title !== role && norm(rows[i][1]) === norm(role)) {
-        sheet.getRange(r, 2).setValue(job.title);
-        done.push('role');
-      }
-      if (!done.length) return { ok: true, action: 'already', row: r };
-      if (done.includes('status')) finish(sheet.getRange(r, 5));
+    const plan = decide(rows, job, day);
+    if (plan.action === 'added') {
+      // The tab is a Sheets Table: a row written just below the last one is
+      // inside it, so it gets the table's look and status dropdown by itself.
+      plan.row = last + 1;
+      sheet.getRange(plan.row, 1, 1, 6).setValues([plan.values]);
+      finish(sheet.getRange(plan.row, 5));
+    } else if (plan.action === 'updated') {
+      Object.keys(plan.set).forEach((col) => sheet.getRange(plan.row, Number(col)).setValue(plan.set[col]));
+      if (plan.set[5]) finish(sheet.getRange(plan.row, 5));
       else SpreadsheetApp.flush();
-      return { ok: true, action: 'updated', row: r, changed: done };
     }
-
-    // The tab is a Sheets Table: a row written just below the last one is
-    // inside it, so it gets the table's look and status dropdown by itself.
-    const r = last + 1;
-    sheet.getRange(r, 1, 1, 6).setValues([[job.company || '', job.title || '', APPLIED,
-                                           job.url || '', day, job.notes || '']]);
-    finish(sheet.getRange(r, 5));
-    return { ok: true, action: 'added', row: r };
+    return { ok: true, version: VERSION, action: plan.action, row: plan.row, was: plan.was };
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * What one save does to the tab, worked out from its rows alone - no sheet
+ * calls, so it can be tried without one (tests/sheet_sync_check.js).
+ * rows: the tab's values from row 2 on. Returns
+ *   { action: 'added', values }              a new row
+ *   { action: 'updated', row, was, set }     set: column number -> new value
+ *   { action: 'already' | 'kept', row, was } nothing to write
+ * job.over, when sent: the statuses this one may replace (a draft's: none,
+ * or the other draft). A row whose status is not among them has moved on -
+ * applied, referral, rejected... - and is kept as it is.
+ */
+function decide(rows, job, day) {
+  const status = job.status || APPLIED;
+  const link = norm(job.url);
+  const role = job.role || job.title;           // the title without " ID: ..."
+  const name = norm(job.company) + '|' + norm(role);
+  // The same posting under another link ("/en-US/jobs/job/X_R0138600" vs
+  // "/jobs/job/Bangalore/X_R0138600"): its job ID is in both.
+  const ref = String(job.ref || '').toLowerCase();
+  for (let i = 0; i < rows.length; i++) {
+    const theirs = norm(rows[i][3]);
+    const same = link ? theirs === link || (ref.length >= 5 && theirs.includes(ref))
+                      : norm(rows[i][0]) + '|' + norm(rows[i][1]) === name;
+    if (!same) continue;
+    // Already listed (a referral, a draft, typed by hand...). What you typed
+    // stays: only the status (and its date) moves, a blank remark gets Job
+    // Radar's, and a role that is just the title gets the job ID added.
+    const row = i + 2;
+    const was = String(rows[i][2] || '').trim();
+    const set = {};
+    if (norm(was) !== norm(status)) {
+      if (job.over && !job.over.some((s) => norm(s) === norm(was))) {
+        return { action: 'kept', row: row, was: was };
+      }
+      set[3] = status;
+      set[5] = day;
+    }
+    if (!String(rows[i][5] || '').trim() && job.notes) set[6] = job.notes;
+    if (job.title !== role && norm(rows[i][1]) === norm(role)) set[2] = job.title;
+    return Object.keys(set).length ? { action: 'updated', row: row, was: was, set: set }
+                                   : { action: 'already', row: row, was: was };
+  }
+  return { action: 'added', was: '',
+           values: [job.company || '', job.title || '', status, job.url || '', day, job.notes || ''] };
 }
 
 // Writes are applied in a batch after the script ends, where an error can't
