@@ -10,13 +10,15 @@ import json
 import queue
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .. import cloud, sheet, sources
+from .. import addjob, cloud, sheet, sources
+from ..budget import Budget
 from ..cursor import CursorError
 from ..llm import RateLimited
 from ..main import (ROOT, boards_due, cmd_digest, details_report, fetch_boards, get_profile,
@@ -130,6 +132,93 @@ def job_status(job_id: str, body: StatusIn):
     push_soon()
     return {"id": app_id, "status": body.status,
             "sheet": _to_sheet(s, app_id, before["status"] if before else None)}
+
+
+# --- Add job: one job by its link (addjob.py) ------------------------------------
+# It reads pages, maybe in the browser, so it can take longer than the page's
+# proxy waits for one answer: it runs in the background, and the page asks
+# for its progress every second.
+
+class AddJobIn(BaseModel):
+    url: str
+    status: str = ""          # "", or one of the three that also go to the Google Sheet
+
+
+_adds: dict[str, dict] = {}
+
+
+@app.post("/api/jobs/add")
+def add_job(body: AddJobIn):
+    if not addjob.link_in(body.url):
+        raise HTTPException(400, "Paste the job's link: it starts with https://")
+    if body.status and body.status not in sheet.STATUS_TEXT:
+        raise HTTPException(400, "The status can only be Add to sheet Sapna, Add to sheet draft or Applied.")
+    now = time.time()
+    for k in [k for k, v in _adds.items() if now - v["at"] > 3600]:
+        _adds.pop(k, None)
+    task = uuid.uuid4().hex[:12]
+    _adds[task] = {"at": now, "step": "Starting…", "done": False}
+    threading.Thread(target=_run_add, args=(task, body.url, body.status), daemon=True,
+                     name="add-job").start()
+    return {"task": task}
+
+
+@app.get("/api/jobs/add/{task}")
+def add_job_progress(task: str):
+    t = _adds.get(task)
+    if t is None:
+        raise HTTPException(404, "no such task")
+    return {k: v for k, v in t.items() if k != "at"}
+
+
+def _score_one(c: dict, s: Store, job_id: str) -> dict | None:
+    """Score one job now, as a scan would. None when scoring is off or fails:
+    it stays unscored and the next scan scores it."""
+    llm = c.get("llm", {})
+    if llm.get("provider", "none") in ("none", "", None):
+        return None
+    row = s.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    try:
+        scorer = get_scorer(c)
+        score, reason, breakdown = scorer.score(get_profile(c, scorer), dict(row))
+        score, reason = apply_cap(score, row["title"], reason)
+        score, reason = apply_relevance_cap(score, breakdown, reason)
+        s.save_score(job_id, score, reason, breakdown)
+        Budget(s.db, int(llm.get("daily_token_limit", 500_000))).record(getattr(scorer, "tokens_used", 0))
+        return {"score": score, "reason": reason}
+    except Exception:  # noqa: BLE001 - rate limit, no key: the next scan scores it
+        return None
+
+
+def _run_add(task: str, url: str, status: str) -> None:
+    t = _adds[task]
+    try:
+        c, s = cfg(), store()
+        got = addjob.add(url, c, s, step=lambda text: t.update(step=text))
+        job_id = got["job"]["id"]
+        if got["job"].get("score") is None:
+            t["step"] = "Scoring it against your resume…"
+            got["score"] = _score_one(c, s, job_id)
+        if status:
+            t["step"] = "Setting its status…"
+            before = s.application_for(job_id)
+            app_id = s.set_job_status(job_id, status)
+            got["status"] = status
+            try:
+                got["sheet"] = _to_sheet(s, app_id, before["status"] if before else None)
+            except Exception as e:  # noqa: BLE001 - saved here; the sheet is told why
+                got["sheet"] = f"not written to the sheet: {type(e).__name__}: {e}"[:200]
+        job = dict(s.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+        job.pop("description", None)
+        got["job"] = job
+        t.update(done=True, result=got)
+        # A company added with a careers site Job Radar does not read: look for a reader.
+        if got["company"]["result"] == "added" and got["company"]["board"] == "other":
+            addjob.find_reader(s, got["company"]["name"])
+    except addjob.AddError as e:
+        t.update(done=True, error=str(e))
+    except Exception as e:  # noqa: BLE001 - the page shows what went wrong
+        t.update(done=True, error=f"{type(e).__name__}: {e}"[:300])
 
 
 @app.get("/api/applications")

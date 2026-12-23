@@ -2,7 +2,7 @@
 // server (through the /api rewrite in next.config.ts); when the data moves to
 // Firebase, these functions change and the pages do not.
 import type {
-  Application, DateBy, Profile, SkillsResponse, StateResponse, SyncResult, SyncStatus,
+  AddJobProgress, Application, DateBy, Profile, SkillsResponse, StateResponse, SyncResult, SyncStatus,
 } from "./types";
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -45,6 +45,12 @@ export const followScan = () => new EventSource("/api/scan/follow");
 export const getSyncStatus = () => request<SyncStatus>("/api/sync");
 export const runSync = (what: "companies" | "jobs") =>
   request<{ synced: SyncResult }>(`/api/sync/${what}`, "POST");
+
+// --- Add job: started here, read in the background, its progress asked for ---
+export const addJob = (url: string, status: string) =>
+  request<{ task: string }>("/api/jobs/add", "POST", { url, status });
+export const addJobProgress = (task: string) =>
+  request<AddJobProgress>(`/api/jobs/add/${encodeURIComponent(task)}`);
 
 // --- history ---
 export const getApplications = () =>

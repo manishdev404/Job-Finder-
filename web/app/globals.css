@@ -304,3 +304,18 @@ table.hist{width:100%;border-collapse:collapse;font-size:13px;min-width:960px}
 .unlock-boxes input:focus{border-color:var(--accent)}
 .unlock-boxes input:disabled{opacity:.6}
 .unlock-msg{min-height:20px;margin-top:16px;font-size:13px;color:var(--muted)}
+
+/* ---- Add job: the top bar's button and its popup ---- */
+.addjob-slot{position:relative;margin-left:auto}
+.addjob-pop{position:absolute;right:0;top:calc(100% + 8px);z-index:40;width:min(420px,calc(100vw - 32px));
+  display:flex;flex-direction:column;gap:8px;padding:14px;background:var(--panel);
+  border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.14)}
+.addjob-pop textarea{width:100%;resize:vertical;font:inherit;padding:8px 9px;color:var(--ink);
+  background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.addjob-pop textarea:focus,.addjob-pop .sel:focus{outline:2px solid var(--accent);outline-offset:1px}
+.addjob-row{display:flex;gap:8px;align-items:center}
+.addjob-pop .navbtn:disabled{opacity:.5;cursor:default}
+.addjob-pop p{margin:0}
+.addjob-err{color:#e5484d;font-size:12.5px}
+.addjob-done{font-size:13px;line-height:1.5;border-top:1px solid var(--line);padding-top:8px}
+.addjob-done ul{margin:4px 0 0;padding-left:18px}

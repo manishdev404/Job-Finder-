@@ -78,6 +78,20 @@ export type SyncStatus = {
   online?: number;        // statuses set on the online copy, waiting to come into jobradar.db
 };
 
+// Add job (the top bar's button): one job by its link, read in the background.
+export type AddJobResult = {
+  job: { id: string; company: string; title: string; posted_at: number | null; first_seen: number;
+         score: number | null; location: string | null };
+  existed: boolean;
+  read_by: string;
+  outside: string;                       // the filter rule it breaks, "" when none
+  company: { name: string; result: string; board: string; careers_url?: string };
+  score?: { score: number; reason: string } | null;
+  status?: string;
+  sheet?: string;
+};
+export type AddJobProgress = { step: string; done: boolean; error?: string; result?: AddJobResult };
+
 export type SyncResult = Record<string, { pushed: number; deleted: number } | number>;
 
 export type Profile = {

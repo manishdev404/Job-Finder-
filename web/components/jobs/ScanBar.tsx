@@ -84,8 +84,9 @@ function SyncButtons({ scanning }: { scanning: boolean }) {
   const [busy, setBusy] = useState<"" | SyncWhat>("");
   const [note, setNote] = useState("");
 
+  const jobCount = useJobs((s) => s.jobs.length);
   const refresh = () => api.getSyncStatus().then(setSt).catch(() => {});
-  useEffect(() => { refresh(); }, [scanning]);     // again when a scan ends
+  useEffect(() => { refresh(); }, [scanning, jobCount]);   // again when a scan ends or a job is added
 
   const run = async (what: SyncWhat) => {
     setBusy(what);

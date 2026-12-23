@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { runSearch } from "@/lib/jobsActions";
 import { STATUS_DOTS, STATUS_LABEL } from "@/lib/labels";
 import { useJobs } from "@/lib/store";
+import { AddJob } from "./AddJob";
 
 // Title, status legend and every filter above the grid.
 export function Controls() {
@@ -63,6 +64,7 @@ export function Controls() {
         </select>
         <Link className="navbtn" href="/history">Job apply history</Link>
       </div>
+      <div className="addjob-slot"><AddJob /></div>
     </div>
   );
 }
